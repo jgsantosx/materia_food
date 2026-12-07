@@ -48,6 +48,15 @@ export const AuditAction = {
   OPTION_UPDATED: "option.updated",
   OPTION_DELETED: "option.deleted",
   OPTION_AVAILABILITY_CHANGED: "option.availability_changed",
+  COUPON_CREATED: "coupon.created",
+  COUPON_UPDATED: "coupon.updated",
+  COUPON_DELETED: "coupon.deleted",
+  COURIER_CREATED: "courier.created",
+  COURIER_UPDATED: "courier.updated",
+  COURIER_DELETED: "courier.deleted",
+  DELIVERY_ASSIGNED: "delivery.assigned",
+  CUSTOMER_EXPORTED: "customer.exported",
+  CUSTOMER_ANONYMIZED: "customer.anonymized",
 } as const;
 
 export type AuditAction = (typeof AuditAction)[keyof typeof AuditAction];
@@ -55,7 +64,7 @@ export type AuditAction = (typeof AuditAction)[keyof typeof AuditAction];
 export interface AuditEntry {
   actorUserId: string | null;
   action: AuditAction;
-  entityType: "user" | "session" | "tenant" | "store" | "membership" | "category" | "product" | "option_group" | "option";
+  entityType: "user" | "session" | "tenant" | "store" | "membership" | "category" | "product" | "option_group" | "option" | "coupon" | "courier" | "delivery" | "customer";
   entityId?: string | null;
   metadata?: Prisma.InputJsonObject;
   ipAddress?: string | null;

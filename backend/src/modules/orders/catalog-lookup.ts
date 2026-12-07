@@ -112,6 +112,7 @@ export async function lookupCatalog(
       id: product.id,
       name: product.name,
       sku: product.sku,
+      categoryId: product.categoryId,
       categoryName: category?.name ?? "",
       categoryActive: Boolean(category && category.isActive && !category.deletedAt),
       price: product.price,

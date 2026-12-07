@@ -84,4 +84,5 @@
   --fc-surface: var(--store-surface, #ffffff);
   --fc-foreground: var(--store-foreground, var(--fc-brand-graphite));
   --fc-radius-card: var(--store-radius, 1.25rem);
+  --fc-radius-control: var(--store-radius-control, 9999px);
 }

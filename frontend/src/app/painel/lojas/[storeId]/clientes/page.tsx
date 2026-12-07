@@ -63,7 +63,7 @@ export default async function CustomersPage({
               <Link href={`/painel/lojas/${storeId}/clientes/${customer.id}`} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 hover:bg-surface-muted">
                 <span>
                   <span className="block font-semibold">{customer.name}</span>
-                  <span className="block text-sm text-muted-foreground">{customer.phone ?? "—"}</span>
+                  <span className="block text-sm text-muted-foreground">{customer.anonymizedAt ? "Anonimizado (LGPD)" : (customer.phone ?? "—")}</span>
                 </span>
                 <span className="text-right text-sm">
                   <span className="block">

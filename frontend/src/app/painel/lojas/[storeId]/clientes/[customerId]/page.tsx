@@ -9,6 +9,8 @@ import { formatDateTime, formatMoney, ORDER_STATUS_LABELS, whatsappLink } from "
 import { PanelError, StorePanelShell } from "../../panel-shell";
 import { loadStoreMembership, loadStoreTimezone } from "../../store-access";
 
+import { CustomerPrivacy } from "./customer-privacy";
+
 export const metadata: Metadata = { title: "Cliente" };
 export const dynamic = "force-dynamic";
 
@@ -32,6 +34,9 @@ export default async function CustomerPage({ params }: { params: Promise<{ store
       </Link>
       <section className="flex flex-col gap-2 rounded-card bg-surface p-5 shadow-card sm:p-7">
         <h2 className="text-xl font-bold tracking-tight">{customer.name}</h2>
+        {customer.anonymizedAt ? (
+          <p className="w-fit rounded-control bg-surface-muted px-3 py-1 text-xs font-semibold">Dados anonimizados em {formatDateTime(customer.anonymizedAt, timeZone)} (LGPD)</p>
+        ) : null}
         {customer.phone ? (
           <p className="flex flex-wrap gap-3 text-sm">
             <a className="underline" href={`tel:${customer.phone}`}>
@@ -81,6 +86,8 @@ export default async function CustomerPage({ params }: { params: Promise<{ store
           ))}
         </ul>
       </section>
+
+      {membership.permissions.includes("customers.manage") && !customer.anonymizedAt ? <CustomerPrivacy storeId={storeId} customerId={customer.id} /> : null}
     </StorePanelShell>
   );
 }

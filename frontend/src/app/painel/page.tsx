@@ -8,6 +8,7 @@ import { Alert } from "@/components/ui/alert";
 import { fetchMe } from "@/lib/api/session";
 import type { StoreStatus, TenantStatus } from "@/lib/api/types";
 
+import { storeSections } from "./lojas/[storeId]/panel-shell";
 import { LogoutButton } from "./logout-button";
 import { OnboardingForm } from "./onboarding-form";
 
@@ -117,30 +118,19 @@ export default async function PanelPage() {
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <StatusBadge tone={storeStatus[store.status].tone}>{storeStatus[store.status].label}</StatusBadge>
-                      {membership.permissions.includes("orders.read") ? (
-                        <Link
-                          href={`/painel/lojas/${store.id}/pedidos`}
-                          className="inline-flex min-h-11 items-center rounded-control bg-primary px-4 text-sm font-semibold text-primary-foreground hover:bg-primary-hover"
-                        >
-                          Pedidos
-                        </Link>
-                      ) : null}
-                      {membership.permissions.includes("store.read") ? (
-                        <Link
-                          href={`/painel/lojas/${store.id}/cardapio`}
-                          className="inline-flex min-h-11 items-center rounded-control border border-border bg-surface px-4 text-sm font-semibold hover:bg-surface-muted"
-                        >
-                          Cardápio
-                        </Link>
-                      ) : null}
-                      {membership.permissions.includes("store.read") ? (
-                        <Link
-                          href={`/painel/lojas/${store.id}/entrega`}
-                          className="inline-flex min-h-11 items-center rounded-control border border-border bg-surface px-4 text-sm font-semibold hover:bg-surface-muted"
-                        >
-                          Entrega
-                        </Link>
-                      ) : null}
+                      {storeSections(membership.permissions)
+                        .slice(0, 3)
+                        .map((section, index) => (
+                          <Link
+                            key={section.key}
+                            href={`/painel/lojas/${store.id}/${section.key}`}
+                            className={`inline-flex min-h-11 items-center rounded-control px-4 text-sm font-semibold ${
+                              index === 0 ? "bg-primary text-primary-foreground hover:bg-primary-hover" : "border border-border bg-surface hover:bg-surface-muted"
+                            }`}
+                          >
+                            {section.label}
+                          </Link>
+                        ))}
                       {store.status === "ACTIVE" || store.status === "PAUSED" ? (
                         <Link
                           href={`/loja/${store.slug}`}

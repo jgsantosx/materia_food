@@ -2,17 +2,29 @@ import type { Prisma } from "@/generated/prisma/client";
 import type { ActorType, OrderStatus } from "@/generated/prisma/enums";
 import { assertPermission, type StoreAccess } from "@/modules/access/access.service";
 import { invalidateMenu } from "@/modules/catalog/catalog-shared";
+import { releaseCoupon } from "@/modules/coupons/coupons.service";
 import { cancelManualPayments, settleManualPayments } from "@/modules/payments/manual-payments";
 import { buildPageMeta, toOrderBy, toSkipTake, type PageMeta } from "@/shared/http/pagination";
 import { withTenant, type TenantDb } from "@/shared/database/tenant-context";
-import { AppError, NotFoundError } from "@/shared/errors";
+import { AppError, NotFoundError, ValidationError } from "@/shared/errors";
 import type { ClientInfo } from "@/shared/security/client-info";
 import { enforceRateLimit } from "@/shared/security/rate-limit";
 import { pseudonymize } from "@/shared/security/tokens";
 
 import { trackingStoreInfo, trackingTokenHash } from "./checkout.service";
-import { ACTIVE_STATUSES, checkStaffTransition, CUSTOMER_CANCELABLE, STATUS_LABELS, TERMINAL_STATUSES } from "./order-state";
-import { buildOrderListItems, buildStaffOrderView, buildTrackingView, orderSelect, type OrderListItem, type OrderRow, type StaffOrderView, type TrackingView } from "./orders.dto";
+import { courierUserIdsFor, publishOrderEvent, type PendingOrderEvent } from "./order-events";
+import { ACTIVE_STATUSES, checkStaffTransition, CUSTOMER_CANCELABLE, requiresReason, STATUS_LABELS, TERMINAL_STATUSES } from "./order-state";
+import {
+  buildOrderListItems,
+  buildStaffOrderView,
+  buildTrackingView,
+  orderSelect,
+  transitionContext,
+  type OrderListItem,
+  type OrderRow,
+  type StaffOrderView,
+  type TrackingView,
+} from "./orders.dto";
 import type { ChangeOrderStatusInput, ListOrdersQuery } from "./orders.schemas";
 import { findPublicStore, loadOrderSettings, type PublicStoreRow } from "./public-store";
 
@@ -29,6 +41,7 @@ import { findPublicStore, loadOrderSettings, type PublicStoreRow } from "./publi
 
 export const INVALID_STATUS_TRANSITION = "INVALID_STATUS_TRANSITION";
 export const ORDER_VERSION_CONFLICT = "ORDER_VERSION_CONFLICT";
+export const COURIER_REQUIRED = "COURIER_REQUIRED";
 
 export const ORDER_RATE_LIMITS = {
   trackByIp: { name: "order-track:ip", limit: 120, windowSeconds: 15 * 60 },
@@ -39,7 +52,7 @@ export const ORDER_RATE_LIMITS = {
 // Equipe
 // -----------------------------------------------------------------------------
 
-/** Entregador vê só os pedidos atribuídos a ele (atribuição chega na Fase 5). */
+/** Entregador vê só os pedidos atribuídos a ele. */
 function visibilityFilter(access: StoreAccess): Prisma.OrderWhereInput {
   if (access.roleKey !== "DELIVERY") return {};
   return { delivery: { is: { courier: { is: { userId: access.userId } } } } };
@@ -95,7 +108,8 @@ interface TransitionActor {
 /** Aplica a transição já validada. Devolve se o estoque foi devolvido (para invalidar o cardápio). */
 async function applyTransition(db: TenantDb, order: OrderRow, to: OrderStatus, actor: TransitionActor, reason: string | null): Promise<boolean> {
   const now = new Date();
-  const stamp: Prisma.OrderUpdateManyMutationInput = {
+  const returnedToStore = order.status === "OUT_FOR_DELIVERY" && to === "READY";
+  const stamp: Prisma.OrderUpdateManyMutationInput = returnedToStore ? {} : {
     CONFIRMED: { confirmedAt: now },
     READY: { readyAt: now },
     OUT_FOR_DELIVERY: { dispatchedAt: now },
@@ -126,6 +140,13 @@ async function applyTransition(db: TenantDb, order: OrderRow, to: OrderStatus, a
   });
 
   const ref = { id: order.id, tenantId: order.tenantId, storeId: order.storeId };
+  if (returnedToStore) {
+    // Não entregue: a entrega fica FALHA (com o motivo) até ser reatribuída ou sair de novo.
+    await db.delivery.updateMany({
+      where: { storeId: order.storeId, orderId: order.id },
+      data: { status: "FAILED", failedAt: now, failureReason: reason },
+    });
+  }
   if (to === "OUT_FOR_DELIVERY") {
     await db.delivery.updateMany({ where: { storeId: order.storeId, orderId: order.id }, data: { status: "PICKED_UP", pickedUpAt: now } });
   }
@@ -135,6 +156,7 @@ async function applyTransition(db: TenantDb, order: OrderRow, to: OrderStatus, a
   }
   if (to === "CANCELED" || to === "REJECTED") {
     await cancelManualPayments(db, ref, actor);
+    await releaseCoupon(db, order);
     await db.delivery.updateMany({
       where: { storeId: order.storeId, orderId: order.id, status: { notIn: ["DELIVERED", "CANCELED"] } },
       data: { status: "CANCELED" },
@@ -161,22 +183,36 @@ async function restoreStock(db: TenantDb, order: OrderRow): Promise<boolean> {
 
 export async function changeOrderStatus(access: StoreAccess, orderId: string, input: ChangeOrderStatusInput, client: ClientInfo): Promise<StaffOrderView> {
   void client;
-  const { view, stockRestored } = await withTenant(access.tenantId, async (db) => {
+  const { view, stockRestored, event } = await withTenant(access.tenantId, async (db) => {
     const order = await findStaffOrder(db, access, orderId);
     if (input.expectedVersion !== undefined && input.expectedVersion !== order.version) {
       throw new AppError(409, ORDER_VERSION_CONFLICT, "O pedido foi alterado por outra pessoa. Atualize a tela e tente de novo.", {
         details: { currentStatus: order.status, currentVersion: order.version },
       });
     }
+    const delivery =
+      order.fulfillmentType === "DELIVERY"
+        ? await db.delivery.findFirst({ where: { storeId: order.storeId, orderId: order.id }, select: { courierId: true } })
+        : null;
+    const rejectTransition = (failed: { code?: string; message: string }) =>
+      new AppError(409, failed.code ?? INVALID_STATUS_TRANSITION, failed.message, { details: { currentStatus: order.status, requestedStatus: input.status } });
+    // 1) A transição existe? 2) ESTE membro pode aplicá-la? 3) Só então as regras que
+    // dependem da entrega — quem não pode despachar recebe 403, não "atribua um entregador".
     const check = checkStaffTransition(order.status, input.status, order.fulfillmentType);
-    if (!check.ok) {
-      throw new AppError(409, INVALID_STATUS_TRANSITION, check.message, { details: { currentStatus: order.status, requestedStatus: input.status } });
-    }
+    if (!check.ok) throw rejectTransition(check);
     assertPermission(access, check.permission);
+    const ready = checkStaffTransition(order.status, input.status, order.fulfillmentType, transitionContext(order, delivery?.courierId ?? null));
+    if (!ready.ok) throw rejectTransition(ready);
+    if (requiresReason(order.status, input.status) && !input.reason) {
+      throw new ValidationError("Informe o motivo.", [{ location: "body", path: "reason", message: "informe o motivo" }]);
+    }
     const stockRestored = await applyTransition(db, order, input.status, { type: "STAFF", userId: access.userId }, input.reason ?? null);
-    return { view: await buildStaffOrderView(db, await findStaffOrder(db, access, orderId), access.permissions), stockRestored };
+    const fresh = await findStaffOrder(db, access, orderId);
+    const event: PendingOrderEvent = { type: "order.updated", order: fresh, courierUserIds: await courierUserIdsFor(db, access.storeId, orderId) };
+    return { view: await buildStaffOrderView(db, fresh, access.permissions), stockRestored, event };
   });
   if (stockRestored) await invalidateMenu(access.storeId);
+  await publishOrderEvent(event);
   return view;
 }
 
@@ -215,7 +251,7 @@ export async function cancelOrderByCustomer(slug: string, token: string, reason:
   await enforceRateLimit(ORDER_RATE_LIMITS.cancelByIp, pseudonymize(client.ipAddress ?? "unknown", "ip"));
   const found = await findByToken(slug, token);
   if (!found) throw NOT_FOUND();
-  const { view, stockRestored } = await withTenant(found.store.tenantId, async (db) => {
+  const { view, stockRestored, event } = await withTenant(found.store.tenantId, async (db) => {
     const order = await db.order.findFirst({ where: { storeId: found.store.id, id: found.orderId }, select: orderSelect });
     if (!order) throw NOT_FOUND();
     if (!CUSTOMER_CANCELABLE.has(order.status)) {
@@ -230,8 +266,10 @@ export async function cancelOrderByCustomer(slug: string, token: string, reason:
     const settings = await loadOrderSettings(db, found.store.id);
     const fresh = await db.order.findFirst({ where: { storeId: found.store.id, id: order.id }, select: orderSelect });
     if (!fresh) throw NOT_FOUND();
-    return { view: await buildTrackingView(db, fresh, trackingStoreInfo(found.store, settings.pickupInstructions)), stockRestored };
+    const event: PendingOrderEvent = { type: "order.updated", order: fresh, courierUserIds: await courierUserIdsFor(db, found.store.id, order.id) };
+    return { view: await buildTrackingView(db, fresh, trackingStoreInfo(found.store, settings.pickupInstructions)), stockRestored, event };
   });
   if (stockRestored) await invalidateMenu(found.store.id);
+  await publishOrderEvent(event);
   return view;
 }

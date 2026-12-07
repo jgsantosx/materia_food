@@ -1,7 +1,9 @@
 import { authRoutes } from "@/modules/auth/auth.openapi";
 import { publicCatalogRoutes } from "@/modules/catalog/catalog.openapi";
 import { categoryRoutes } from "@/modules/categories/categories.openapi";
+import { couponRoutes } from "@/modules/coupons/coupons.openapi";
 import { customerRoutes } from "@/modules/customers/customers.openapi";
+import { courierRoutes } from "@/modules/delivery/couriers.openapi";
 import { deliveryZoneRoutes } from "@/modules/delivery/delivery-zones.openapi";
 import { optionGroupRoutes } from "@/modules/option-groups/option-groups.openapi";
 import { publicOrderRoutes, staffOrderRoutes } from "@/modules/orders/orders.openapi";
@@ -33,6 +35,8 @@ export const openApiRoutes: readonly RouteDoc[] = [
   ...staffOrderRoutes,
   ...customerRoutes,
   ...deliveryZoneRoutes,
+  ...courierRoutes,
+  ...couponRoutes,
   ...platformRoutes,
 ];
 
@@ -58,8 +62,9 @@ export function getOpenApiDocument() {
         { name: "Cardápio público", description: "Leitura pública do cardápio e das imagens (sem login)" },
         { name: "Carrinho e pedido (loja virtual)", description: "Carrinho, revisão, checkout sem conta e acompanhamento por token" },
         { name: "Pedidos", description: "Pedidos da loja e máquina de estados" },
+        { name: "Cupons", description: "Cupons de desconto da loja" },
         { name: "Clientes", description: "Clientes que pediram na loja" },
-        { name: "Entrega", description: "Zonas de entrega e taxas" },
+        { name: "Entrega", description: "Zonas de entrega, taxas, entregadores e atribuição" },
         { name: "Auditoria", description: "Trilha de operações relevantes" },
         { name: "Plataforma", description: "Administração SaaS (SUPER_ADMIN)" },
       ],

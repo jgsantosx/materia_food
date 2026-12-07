@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { Alert } from "@/components/ui/alert";
 import { apiRequest } from "@/lib/api/client";
 import type { PublicMenu } from "@/lib/api/types";
+import { storeThemeStyle } from "@/lib/store/theme";
 
 import { CheckoutFlow } from "./checkout-flow";
 
@@ -25,7 +26,7 @@ export default async function CheckoutPage({ params }: { params: Promise<{ slug:
     );
   }
   return (
-    <div data-scope="storefront" className="min-h-dvh bg-background">
+    <div data-scope="storefront" style={storeThemeStyle(result.data.store.theme)} className="min-h-dvh bg-background">
       <CheckoutFlow store={result.data.store} />
     </div>
   );

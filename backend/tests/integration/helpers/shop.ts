@@ -8,8 +8,11 @@ import { POST as cancelPost } from "@/app/api/v1/public/stores/[slug]/orders/can
 import { POST as ordersPost } from "@/app/api/v1/public/stores/[slug]/orders/route";
 import { POST as trackPost } from "@/app/api/v1/public/stores/[slug]/orders/track/route";
 import { POST as categoriesPost } from "@/app/api/v1/stores/[storeId]/categories/route";
+import { POST as couponsPost } from "@/app/api/v1/stores/[storeId]/coupons/route";
+import { POST as couriersPost } from "@/app/api/v1/stores/[storeId]/couriers/route";
 import { POST as zonesPost } from "@/app/api/v1/stores/[storeId]/delivery-zones/route";
 import { POST as optionsPost } from "@/app/api/v1/stores/[storeId]/option-groups/[groupId]/options/route";
+import { PUT as orderCourierPut } from "@/app/api/v1/stores/[storeId]/orders/[orderId]/courier/route";
 import { POST as groupsPost } from "@/app/api/v1/stores/[storeId]/option-groups/route";
 import { PUT as productGroupsRoute } from "@/app/api/v1/stores/[storeId]/products/[productId]/option-groups/route";
 import { POST as productsPost } from "@/app/api/v1/stores/[storeId]/products/route";
@@ -163,4 +166,23 @@ export async function placeDeliveryOrder(guest: Guest, overrides: Record<string,
   expect(preview.status, JSON.stringify(preview.body)).toBe(200);
   expect(preview.body.data.issues).toEqual([]);
   return guest.checkout({ ...base, customer: CUSTOMER, expectedTotal: preview.body.data.total }, idempotencyKey);
+}
+
+/** Entregador da empresa (Fase 5). */
+export async function createCourier(shop: Shop, body: Record<string, unknown> = {}): Promise<string> {
+  return created(
+    call(couriersPost, "POST", "/x", {
+      cookie: shop.tenant.cookie,
+      params: { storeId: shop.tenant.storeId },
+      body: { name: "Carlos Entregador", phone: "(21) 98888-7777", vehicleType: "Moto", ...body },
+    }),
+  );
+}
+
+export function assignCourier(shop: Shop, orderId: string, courierId: string | null, cookie = shop.tenant.cookie): Promise<CallResult> {
+  return call(orderCourierPut, "PUT", "/x", { cookie, params: { storeId: shop.tenant.storeId, orderId }, body: { courierId } });
+}
+
+export function createCoupon(shop: Shop, body: Record<string, unknown>): Promise<CallResult> {
+  return call(couponsPost, "POST", "/x", { cookie: shop.tenant.cookie, params: { storeId: shop.tenant.storeId }, body });
 }

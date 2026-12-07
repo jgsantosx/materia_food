@@ -3,7 +3,7 @@ import type { ActorType, FulfillmentType, OrderPaymentStatus, OrderStatus, Payme
 import type { PermissionKey } from "@/modules/access/permissions";
 import type { TenantDb } from "@/shared/database/tenant-context";
 
-import { allowedStaffTransitions, CUSTOMER_CANCELABLE } from "./order-state";
+import { allowedStaffTransitions, CUSTOMER_CANCELABLE, type TransitionContext } from "./order-state";
 
 /**
  * Leitura de pedidos e montagem das respostas.
@@ -37,6 +37,8 @@ export const orderSelect = {
   discountTotal: true,
   deliveryFee: true,
   total: true,
+  couponId: true,
+  couponCode: true,
   estimatedMinutes: true,
   version: true,
   placedAt: true,
@@ -98,6 +100,11 @@ export async function loadOrderItems(db: TenantDb, storeId: string, orderIds: re
   return result;
 }
 
+/** Pedido de entrega: o despacho depende de haver entregador atribuído. */
+export function transitionContext(order: Pick<OrderRow, "fulfillmentType">, courierId: string | null): TransitionContext {
+  return order.fulfillmentType === "DELIVERY" ? { courierAssigned: courierId !== null } : {};
+}
+
 function amounts(order: OrderRow) {
   return {
     subtotal: order.subtotal.toFixed(2),
@@ -153,6 +160,7 @@ export async function buildTrackingView(db: TenantDb, order: OrderRow, store: Tr
     customerFirstName: order.customerName.split(/\s+/)[0] ?? "",
     items,
     ...amounts(order),
+    couponCode: order.couponCode,
     notes: order.notes,
     estimatedMinutes: order.estimatedMinutes,
     deliveryArea: delivery ? { district: delivery.district, city: delivery.city } : null,
@@ -184,11 +192,19 @@ export interface OrderListItem {
   customerName: string;
   district: string | null;
   total: string;
+  discountTotal: string;
+  couponCode: string | null;
   itemsCount: number;
   items: OrderItemView[];
   notes: string | null;
   estimatedMinutes: number | null;
+  /** Entrega: situação e entregador (Fase 5). */
+  delivery: { status: string; courierId: string | null; courierName: string | null; failureReason: string | null } | null;
   createdAt: string;
+  confirmedAt: string | null;
+  readyAt: string | null;
+  dispatchedAt: string | null;
+  deliveredAt: string | null;
   allowedTransitions: OrderStatus[];
 }
 
@@ -196,11 +212,15 @@ export async function buildOrderListItems(db: TenantDb, storeId: string, orders:
   const ids = orders.map((order) => order.id);
   const items = await loadOrderItems(db, storeId, ids);
   const deliveries = ids.length
-    ? await db.delivery.findMany({ where: { storeId, orderId: { in: ids } }, select: { orderId: true, district: true } })
+    ? await db.delivery.findMany({
+        where: { storeId, orderId: { in: ids } },
+        select: { orderId: true, district: true, status: true, courierId: true, failureReason: true, courier: { select: { name: true } } },
+      })
     : [];
-  const districts = new Map(deliveries.map((delivery) => [delivery.orderId, delivery.district]));
+  const byOrder = new Map(deliveries.map((delivery) => [delivery.orderId, delivery]));
   return orders.map((order) => {
     const orderItems = items.get(order.id) ?? [];
+    const delivery = byOrder.get(order.id);
     return {
       id: order.id,
       number: order.number,
@@ -210,14 +230,23 @@ export async function buildOrderListItems(db: TenantDb, storeId: string, orders:
       paymentMethod: order.paymentMethod,
       paymentStatus: order.paymentStatus,
       customerName: order.customerName,
-      district: districts.get(order.id) ?? null,
+      district: delivery?.district ?? null,
       total: order.total.toFixed(2),
+      discountTotal: order.discountTotal.toFixed(2),
+      couponCode: order.couponCode,
       itemsCount: orderItems.reduce((total, item) => total + item.quantity, 0),
       items: orderItems,
       notes: order.notes,
       estimatedMinutes: order.estimatedMinutes,
+      delivery: delivery
+        ? { status: delivery.status, courierId: delivery.courierId, courierName: delivery.courier?.name ?? null, failureReason: delivery.failureReason }
+        : null,
       createdAt: order.createdAt.toISOString(),
-      allowedTransitions: allowedStaffTransitions(order.status, order.fulfillmentType, permissions),
+      confirmedAt: iso(order.confirmedAt),
+      readyAt: iso(order.readyAt),
+      dispatchedAt: iso(order.dispatchedAt),
+      deliveredAt: iso(order.deliveredAt),
+      allowedTransitions: allowedStaffTransitions(order.status, order.fulfillmentType, permissions, transitionContext(order, delivery?.courierId ?? null)),
     };
   });
 }
@@ -242,6 +271,12 @@ export async function buildStaffOrderView(db: TenantDb, order: OrderRow, permiss
       distanceKm: true,
       fee: true,
       deliveryZoneId: true,
+      courierId: true,
+      assignedAt: true,
+      pickedUpAt: true,
+      failedAt: true,
+      failureReason: true,
+      courier: { select: { name: true, phone: true } },
     },
   });
   const zone = delivery?.deliveryZoneId
@@ -274,11 +309,17 @@ export async function buildStaffOrderView(db: TenantDb, order: OrderRow, permiss
     customer: { id: order.customerId, name: order.customerName, phone: contact ? order.customerPhone : null },
     items,
     ...amounts(order),
+    couponCode: order.couponCode,
     notes: order.notes,
     estimatedMinutes: order.estimatedMinutes,
     delivery: delivery
       ? {
           status: delivery.status,
+          courier: delivery.courierId && delivery.courier ? { id: delivery.courierId, name: delivery.courier.name, phone: contact ? delivery.courier.phone : null } : null,
+          assignedAt: iso(delivery.assignedAt),
+          pickedUpAt: iso(delivery.pickedUpAt),
+          failedAt: iso(delivery.failedAt),
+          failureReason: delivery.failureReason,
           zoneName: zone?.name ?? null,
           fee: delivery.fee.toFixed(2),
           distanceKm: delivery.distanceKm?.toString() ?? null,
@@ -315,7 +356,7 @@ export async function buildStaffOrderView(db: TenantDb, order: OrderRow, permiss
       reason: entry.reason,
       createdAt: entry.createdAt.toISOString(),
     })),
-    allowedTransitions: allowedStaffTransitions(order.status, order.fulfillmentType, permissions),
+    allowedTransitions: allowedStaffTransitions(order.status, order.fulfillmentType, permissions, transitionContext(order, delivery?.courierId ?? null)),
     cancellationReason: order.cancellationReason,
     ...timestamps(order),
     updatedAt: order.updatedAt.toISOString(),

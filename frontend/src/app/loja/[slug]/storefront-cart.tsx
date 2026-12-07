@@ -210,7 +210,7 @@ function CartContents() {
 
 function CartFooter() {
   const { cart, store, slug } = useCart();
-  const blocked = !store.isAcceptingOrders ? "A loja não está aceitando pedidos agora." : !cart.isValid ? "Remova ou ajuste os itens indisponíveis para continuar." : null;
+  const blocked = !store.isAcceptingOrders ? (store.closedMessage ?? "A loja não está aceitando pedidos agora.") : !cart.isValid ? "Remova ou ajuste os itens indisponíveis para continuar." : null;
   return (
     <div className="flex flex-col gap-3">
       <div className="flex items-center justify-between text-base">

@@ -6,14 +6,26 @@ import { Alert } from "@/components/ui/alert";
 
 /** Cabeçalho e navegação comuns às páginas de uma loja no painel. */
 
-export type StoreSection = "pedidos" | "cardapio" | "entrega" | "clientes";
+export type StoreSection = "pedidos" | "cozinha" | "entregas" | "cardapio" | "cupons" | "entrega" | "clientes" | "loja";
 
+/**
+ * Seções na ordem da operação. Cada papel vê o que faz no dia a dia (a cozinha
+ * cai no KDS, o entregador nas entregas); o backend confere de novo cada chamada.
+ */
 const SECTIONS: Array<{ key: StoreSection; label: string; permission: string }> = [
-  { key: "pedidos", label: "Pedidos", permission: "orders.read" },
-  { key: "cardapio", label: "Cardápio", permission: "store.read" },
-  { key: "entrega", label: "Entrega e pedidos", permission: "store.read" },
+  { key: "pedidos", label: "Pedidos", permission: "orders.accept" },
+  { key: "cozinha", label: "Cozinha", permission: "orders.prepare" },
+  { key: "entregas", label: "Entregas", permission: "orders.dispatch" },
+  { key: "cardapio", label: "Cardápio", permission: "catalog.availability.update" },
+  { key: "cupons", label: "Cupons", permission: "coupons.manage" },
   { key: "clientes", label: "Clientes", permission: "customers.read" },
+  { key: "entrega", label: "Regras e zonas", permission: "delivery.manage" },
+  { key: "loja", label: "Loja", permission: "store.settings.manage" },
 ];
+
+export function storeSections(permissions: readonly string[]) {
+  return SECTIONS.filter((item) => permissions.includes(item.permission));
+}
 
 export function StorePanelShell({
   storeId,
@@ -46,7 +58,7 @@ export function StorePanelShell({
       </div>
       <nav aria-label="Seções da loja" className="-mx-4 overflow-x-auto px-4 [scrollbar-width:none] sm:mx-0 sm:px-0">
         <ul className="flex gap-2">
-          {SECTIONS.filter((item) => permissions.includes(item.permission)).map((item) => (
+          {storeSections(permissions).map((item) => (
             <li key={item.key}>
               <Link
                 href={`/painel/lojas/${storeId}/${item.key}`}

@@ -12,7 +12,7 @@ import { GET as settingsGet } from "@/app/api/v1/stores/[storeId]/settings/route
 import { call } from "../helpers/api";
 import { memberWithRole, useApiTestEnvironment } from "../helpers/actors";
 import { asTenant, createOwnerClient } from "../helpers/db";
-import { burgerWithBacon, CUSTOMER, Guest, openShop, placeDeliveryOrder, updateSettings, type Shop } from "../helpers/shop";
+import { assignCourier, burgerWithBacon, createCourier, CUSTOMER, Guest, openShop, placeDeliveryOrder, updateSettings, type Shop } from "../helpers/shop";
 
 useApiTestEnvironment();
 
@@ -64,6 +64,11 @@ describe("pedidos: máquina de estados", () => {
     // Entrega não é "retirada": precisa sair para entrega antes.
     expect((await move(shop, kitchen.cookie, id, { status: "OUT_FOR_DELIVERY" })).status).toBe(403);
     expect((await move(shop, attendant.cookie, id, { status: "DELIVERED" })).status).toBe(409);
+    // Fase 5: sair para entrega exige entregador atribuído.
+    const noCourier = await move(shop, attendant.cookie, id, { status: "OUT_FOR_DELIVERY" });
+    expect(noCourier.status).toBe(409);
+    expect(noCourier.body.error.code).toBe("COURIER_REQUIRED");
+    expect((await assignCourier(shop, id, await createCourier(shop), attendant.cookie)).status).toBe(200);
     expect((await move(shop, attendant.cookie, id, { status: "OUT_FOR_DELIVERY" })).status).toBe(200);
     const delivered = await move(shop, attendant.cookie, id, { status: "DELIVERED" });
     expect(delivered.body.data).toMatchObject({ status: "DELIVERED", paymentStatus: "PAID", allowedTransitions: [] });

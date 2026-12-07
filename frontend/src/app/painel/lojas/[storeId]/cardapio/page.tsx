@@ -3,30 +3,15 @@ import { notFound, redirect } from "next/navigation";
 
 import { Alert } from "@/components/ui/alert";
 import { fetchAsUser, fetchMe } from "@/lib/api/session";
-import type { Category, OptionGroup, Product, StoreDetails } from "@/lib/api/types";
+import type { Category, OptionGroup, StoreDetails } from "@/lib/api/types";
 
 import { StorePanelShell } from "../panel-shell";
+import { loadAllProducts } from "../store-access";
 
 import { CatalogManager } from "./catalog-manager";
 
 export const metadata: Metadata = { title: "Cardápio" };
 export const dynamic = "force-dynamic";
-
-const PAGE_SIZE = 100;
-const MAX_PAGES = 50; // = limite de 5.000 produtos por loja
-
-/** Todos os produtos da loja (a API pagina em até 100 por página). */
-async function loadAllProducts(storeId: string) {
-  const products: Product[] = [];
-  for (let page = 1; page <= MAX_PAGES; page += 1) {
-    const result = await fetchAsUser<Product[]>(`/api/v1/stores/${storeId}/products?pageSize=${PAGE_SIZE}&page=${page}`);
-    if (!result.ok) return result;
-    products.push(...result.data);
-    const totalPages = Number(result.meta?.totalPages ?? 1);
-    if (page >= totalPages) break;
-  }
-  return { ok: true as const, data: products };
-}
 
 /**
  * Gestão do cardápio de uma loja. Carrega tudo no servidor com o cookie do
@@ -65,7 +50,6 @@ export default async function CatalogPage({ params }: { params: Promise<{ storeI
         permissions={{
           manage: permissions.has("catalog.manage"),
           availability: permissions.has("catalog.availability.update"),
-          settings: permissions.has("store.settings.manage"),
         }}
       />
     </StorePanelShell>

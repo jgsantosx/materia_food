@@ -1,5 +1,6 @@
 import { PaymentMethod } from "@/generated/prisma/enums";
 import { cartSchema } from "@/modules/carts/carts.schemas";
+import { couponCodeSchema } from "@/modules/coupons/coupons.schemas";
 import {
   coordinateSchema,
   customerPhoneSchema,
@@ -57,6 +58,8 @@ export const checkoutPreviewBodySchema = z
     address: checkoutAddressSchema.optional(),
     paymentMethod: paymentMethodSchema.optional(),
     changeFor: moneySchema.nullable().optional(),
+    /** Cupom digitado (Fase 5). O desconto é calculado no servidor. */
+    couponCode: couponCodeSchema.optional(),
   })
   .superRefine((input, context) => {
     requireAddressForDelivery(input, context);
@@ -72,6 +75,7 @@ export const checkoutBodySchema = z
     paymentMethod: paymentMethodSchema,
     changeFor: moneySchema.nullable().optional(),
     notes: optionalText(500).optional(),
+    couponCode: couponCodeSchema.optional(),
     /** Total que o cliente viu na revisão. Se o servidor calcular outro valor, o pedido não é criado (409). */
     expectedTotal: moneySchema,
   })
@@ -98,6 +102,7 @@ export const checkoutPreviewSchema = z
     minimumOrderAmount: moneyOut,
     estimatedMinutes: z.number().int(),
     deliveryZone: z.object({ name: z.string(), estimatedMinMinutes: z.number().int(), estimatedMaxMinutes: z.number().int() }).nullable(),
+    coupon: z.object({ code: z.string(), discount: moneyOut }).nullable().meta({ description: "Cupom aplicado (null se não informado ou inválido — ver issues COUPON_*)" }),
     canPlaceOrder: z.boolean(),
     issues: z.array(checkoutIssueSchema),
   })

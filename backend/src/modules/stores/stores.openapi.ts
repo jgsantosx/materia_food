@@ -1,9 +1,13 @@
 import { dataEnvelope, type RouteDoc } from "@/shared/http/openapi";
 import { authenticatedErrors, errors } from "@/shared/http/openapi-responses";
 
+import { storeThemeInputSchema } from "./store-theme";
 import {
   brandingParamsSchema,
+  openingHoursSchema,
+  replaceOpeningHoursBodySchema,
   storeParamsSchema,
+  storeThemeSchema,
   storeSchema,
   storeSettingsSchema,
   updateStoreBodySchema,
@@ -102,6 +106,63 @@ export const storeRoutes: RouteDoc[] = [
       ...authenticatedErrors,
       ...errors.notFound,
       ...errors.businessRule,
+    },
+  },
+  {
+    method: "get",
+    path: "/api/v1/stores/{storeId}/opening-hours",
+    operationId: "getOpeningHours",
+    summary: "Horários de funcionamento",
+    description: "Permissão `store.read`. Grade semanal no fuso da loja e a situação agora (`schedule`). Sem horários = sem restrição.",
+    tags,
+    security: "session",
+    request: { params: storeParamsSchema },
+    responses: { 200: { description: "Horários.", schema: dataEnvelope(openingHoursSchema) }, ...authenticatedErrors, ...errors.notFound },
+  },
+  {
+    method: "put",
+    path: "/api/v1/stores/{storeId}/opening-hours",
+    operationId: "replaceOpeningHours",
+    summary: "Definir horários de funcionamento",
+    description:
+      "Permissão `store.settings.manage`. Substitui a grade inteira. Turno que passa da meia-noite: fechamento menor que a abertura (18:00–02:00). Até 3 turnos por dia; sobreposição → 422 `OPENING_HOURS_INVALID`. Fora do horário o checkout responde `STORE_CLOSED` com a próxima abertura.",
+    tags,
+    security: "session",
+    request: { params: storeParamsSchema, body: replaceOpeningHoursBodySchema },
+    responses: {
+      200: { description: "Horários salvos.", schema: dataEnvelope(openingHoursSchema) },
+      ...errors.validation,
+      ...authenticatedErrors,
+      ...errors.notFound,
+      ...errors.businessRule,
+    },
+  },
+  {
+    method: "get",
+    path: "/api/v1/stores/{storeId}/theme",
+    operationId: "getStoreTheme",
+    summary: "Tema da loja virtual",
+    description: "Permissão `store.read`. Inclui as cores derivadas pelo servidor (hover e cor do texto sobre a cor principal).",
+    tags,
+    security: "session",
+    request: { params: storeParamsSchema },
+    responses: { 200: { description: "Tema.", schema: dataEnvelope(storeThemeSchema) }, ...authenticatedErrors, ...errors.notFound },
+  },
+  {
+    method: "put",
+    path: "/api/v1/stores/{storeId}/theme",
+    operationId: "updateStoreTheme",
+    summary: "Definir o tema da loja virtual",
+    description:
+      "Permissão `store.settings.manage`. Cores só em `#RRGGBB` (null = padrão). O fundo precisa de contraste ≥ 4,5:1 com o texto grafite; a cor do texto sobre a cor principal é escolhida pelo servidor. Vale só na loja virtual, nunca nos painéis.",
+    tags,
+    security: "session",
+    request: { params: storeParamsSchema, body: storeThemeInputSchema },
+    responses: {
+      200: { description: "Tema salvo.", schema: dataEnvelope(storeThemeSchema) },
+      ...errors.validation,
+      ...authenticatedErrors,
+      ...errors.notFound,
     },
   },
 ];

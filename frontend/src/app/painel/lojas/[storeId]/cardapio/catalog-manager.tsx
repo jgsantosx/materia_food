@@ -6,18 +6,15 @@ import type { Category, OptionGroup, Product, StoreDetails } from "@/lib/api/typ
 
 import { OptionGroupsTab } from "./option-groups-tab";
 import { ProductsTab } from "./products-tab";
-import { StoreTab } from "./store-tab";
 
 export interface CatalogPermissions {
   /** catalog.manage — criar/editar/excluir/reordenar. */
   manage: boolean;
   /** catalog.availability.update — esgotar/reativar e estoque. */
   availability: boolean;
-  /** store.settings.manage — status, logo e banner da loja. */
-  settings: boolean;
 }
 
-type Tab = "produtos" | "adicionais" | "loja";
+type Tab = "produtos" | "adicionais";
 
 export function CatalogManager(props: {
   store: StoreDetails;
@@ -30,7 +27,6 @@ export function CatalogManager(props: {
   const tabs: Array<{ id: Tab; label: string; visible: boolean }> = [
     { id: "produtos", label: "Produtos", visible: true },
     { id: "adicionais", label: "Adicionais", visible: true },
-    { id: "loja", label: "Loja", visible: props.permissions.settings },
   ];
 
   return (
@@ -59,7 +55,6 @@ export function CatalogManager(props: {
           <ProductsTab storeId={props.store.id} categories={props.categories} products={props.products} optionGroups={props.optionGroups} permissions={props.permissions} />
         ) : null}
         {tab === "adicionais" ? <OptionGroupsTab storeId={props.store.id} groups={props.optionGroups} permissions={props.permissions} /> : null}
-        {tab === "loja" && props.permissions.settings ? <StoreTab store={props.store} /> : null}
       </div>
     </div>
   );

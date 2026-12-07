@@ -38,6 +38,7 @@ export interface PricingProduct {
   id: string;
   name: string;
   sku: string | null;
+  categoryId: string;
   categoryName: string;
   /** Categoria ativa e não excluída. */
   categoryActive: boolean;

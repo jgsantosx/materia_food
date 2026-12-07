@@ -24,6 +24,7 @@ const FINAL: ReadonlySet<OrderStatus> = new Set(["DELIVERED", "CANCELED", "REJEC
 
 const DELIVERY_STEPS: OrderStatus[] = ["PLACED", "CONFIRMED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"];
 const PICKUP_STEPS: OrderStatus[] = ["PLACED", "CONFIRMED", "PREPARING", "READY", "DELIVERED"];
+const STATUS_RANK: OrderStatus[] = ["PLACED", "CONFIRMED", "PREPARING", "READY", "OUT_FOR_DELIVERY", "DELIVERED"];
 
 const STEP_LABELS: Partial<Record<OrderStatus, string>> = {
   PLACED: "Pedido enviado",
@@ -111,7 +112,11 @@ export function OrderTracker({ slug }: { slug: string }) {
   }
 
   const steps = order.fulfillmentType === "DELIVERY" ? DELIVERY_STEPS : PICKUP_STEPS;
-  const reached = new Map(order.timeline.map((entry) => [entry.status, entry.at]));
+  // Só conta como alcançada a etapa que não está à frente do status atual: se a
+  // entrega falhou e o pedido voltou para a loja, "Saiu para entrega" desmarca.
+  const rank = (status: OrderStatus) => STATUS_RANK.indexOf(status);
+  const reached = new Map(order.timeline.filter((entry) => rank(entry.status) <= rank(order.status)).map((entry) => [entry.status, entry.at]));
+  const returned = order.fulfillmentType === "DELIVERY" && order.status === "READY" && order.timeline.some((entry) => entry.status === "OUT_FOR_DELIVERY");
   const stopped = order.status === "CANCELED" || order.status === "REJECTED";
   const store = order.store;
   const contact = store.whatsappNumber ?? store.phone;
@@ -132,6 +137,11 @@ export function OrderTracker({ slug }: { slug: string }) {
                 ? `Previsão: por volta de ${formatTime(new Date(new Date(order.createdAt).getTime() + order.estimatedMinutes * 60_000).toISOString())} (cerca de ${order.estimatedMinutes} min${order.fulfillmentType === "PICKUP" ? " para ficar pronto" : ""}).`
                 : null}
         </p>
+        {returned ? (
+          <p className="mt-2 rounded-xl bg-warning-soft px-3 py-2 text-sm font-semibold text-warning-text">
+            A entrega não foi concluída e o pedido voltou para a loja. Ela vai tentar de novo ou falar com você.
+          </p>
+        ) : null}
         {active ? <p className="mt-2 text-xs text-muted-foreground">Esta página se atualiza sozinha.</p> : null}
 
         {!stopped ? (
@@ -181,6 +191,7 @@ export function OrderTracker({ slug }: { slug: string }) {
         </ul>
         <dl className="mt-2 flex flex-col gap-1 border-t border-border pt-3 text-sm">
           <Row label="Subtotal" value={formatMoney(order.subtotal)} />
+          {order.discountTotal !== "0.00" ? <Row label={`Desconto${order.couponCode ? ` · ${order.couponCode}` : ""}`} value={`− ${formatMoney(order.discountTotal)}`} /> : null}
           {order.fulfillmentType === "DELIVERY" ? <Row label="Entrega" value={order.deliveryFee === "0.00" ? "Grátis" : formatMoney(order.deliveryFee)} /> : null}
           <Row label="Total" value={formatMoney(order.total)} strong />
         </dl>

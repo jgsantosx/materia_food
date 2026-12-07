@@ -10,6 +10,7 @@ function burger(overrides: Partial<PricingProduct> = {}): PricingProduct {
     id: "burger",
     name: "X-Burger",
     sku: null,
+    categoryId: "00000000-0000-7000-8000-0000000000c1",
     categoryName: "Lanches",
     categoryActive: true,
     price: d("30.00"),

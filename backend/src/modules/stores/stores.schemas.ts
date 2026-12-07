@@ -145,3 +145,60 @@ export const storeSettingsSchema = z
     warnings: z.array(z.string()).meta({ description: "Configurações que impedem parte dos pedidos (ex.: entrega sem zona ativa)" }),
   })
   .meta({ id: "StoreSettings" });
+
+// ----------------------------------------------------------------------------- horários e tema (Fase 5)
+
+const clockSchema = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$|^24:00$/, "use o formato HH:MM");
+
+function clockToMinutes(value: string): number {
+  return Number(value.slice(0, 2)) * 60 + Number(value.slice(3, 5));
+}
+
+/** "18:00"–"02:00" = passa da meia-noite; fechar "00:00" = até a meia-noite (guardado como 1440). */
+export const openingIntervalSchema = z
+  .object({
+    dayOfWeek: z.number().int().min(0).max(6).meta({ description: "0 = domingo … 6 = sábado" }),
+    opensAt: clockSchema.refine((value) => value !== "24:00", "a abertura vai de 00:00 a 23:59").meta({ example: "18:00" }),
+    closesAt: clockSchema.meta({ example: "23:30" }),
+  })
+  .transform((interval) => ({
+    dayOfWeek: interval.dayOfWeek,
+    opensAt: clockToMinutes(interval.opensAt),
+    closesAt: clockToMinutes(interval.closesAt) === 0 ? 1440 : clockToMinutes(interval.closesAt),
+  }))
+  .refine((interval) => interval.opensAt !== interval.closesAt % 1440 || (interval.closesAt === 1440 && interval.opensAt === 0), {
+    message: "abertura e fechamento no mesmo horário: para 24 horas use 00:00 às 24:00",
+    path: ["closesAt"],
+  });
+
+export const replaceOpeningHoursBodySchema = z.object({
+  intervals: z.array(openingIntervalSchema).max(21).meta({ description: "Grade semanal completa (substitui a atual). Lista vazia = sem restrição de horário." }),
+});
+export type ReplaceOpeningHoursInput = z.output<typeof replaceOpeningHoursBodySchema>;
+
+const scheduleSchema = z.object({
+  configured: z.boolean(),
+  isOpenNow: z.boolean(),
+  closesAt: z.string().nullable(),
+  nextOpening: z.object({ dayOfWeek: z.number().int(), opensAt: z.string(), daysAhead: z.number().int() }).nullable(),
+});
+
+export const openingHoursSchema = z
+  .object({
+    timezone: z.string(),
+    intervals: z.array(z.object({ dayOfWeek: z.number().int(), opensAt: z.string(), closesAt: z.string() })),
+    schedule: scheduleSchema,
+  })
+  .meta({ id: "OpeningHours" });
+export const publicScheduleSchema = scheduleSchema;
+
+export const storeThemeSchema = z
+  .object({
+    primaryColor: z.string().nullable().meta({ example: "#E11D48" }),
+    backgroundColor: z.string().nullable().meta({ example: "#FFF7F7" }),
+    cornerStyle: z.enum(["rounded", "soft", "square"]),
+    primaryHoverColor: z.string().nullable(),
+    primaryForegroundColor: z.string().nullable(),
+    radius: z.string(),
+  })
+  .meta({ id: "StoreTheme" });

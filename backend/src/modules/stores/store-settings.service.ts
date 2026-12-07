@@ -6,12 +6,13 @@ import { withTenant, type TenantDb } from "@/shared/database/tenant-context";
 import { BusinessRuleError, NotFoundError } from "@/shared/errors";
 import type { ClientInfo } from "@/shared/security/client-info";
 
+import { parseStoredTheme, resolveTheme, type ResolvedStoreTheme, type StoreThemeInput } from "./store-theme";
 import type { UpdateStoreSettingsInput } from "./stores.schemas";
 
 /**
  * Configurações de pedidos da loja (Fase 4): modalidades, pedido mínimo,
  * aceite automático, formas de pagamento presenciais, modo da taxa de entrega.
- * Tema e horários de funcionamento chegam na Fase 5.
+ * Tema (aqui) e horários (store-schedule.service.ts) entram na Fase 5.
  */
 
 export const FULFILLMENT_REQUIRED = "FULFILLMENT_REQUIRED";
@@ -77,5 +78,33 @@ export async function updateStoreSettings(access: StoreAccess, input: UpdateStor
       ipAddress: client.ipAddress,
     });
     return view(db, access);
+  });
+}
+
+// -----------------------------------------------------------------------------
+// Tema da loja virtual (Fase 5)
+// -----------------------------------------------------------------------------
+
+export async function getStoreTheme(access: StoreAccess): Promise<ResolvedStoreTheme> {
+  return withTenant(access.tenantId, async (db) => {
+    const settings = await db.storeSettings.findFirst({ where: { storeId: access.storeId }, select: { theme: true } });
+    if (!settings) throw new NotFoundError("Loja não encontrada.");
+    return resolveTheme(parseStoredTheme(settings.theme));
+  });
+}
+
+export async function updateStoreTheme(access: StoreAccess, input: StoreThemeInput, client: ClientInfo): Promise<ResolvedStoreTheme> {
+  return withTenant(access.tenantId, async (db) => {
+    const updated = await db.storeSettings.updateMany({ where: { storeId: access.storeId }, data: { theme: { ...input } } });
+    if (updated.count === 0) throw new NotFoundError("Loja não encontrada.");
+    await auditTenant(db, access.tenantId, {
+      actorUserId: access.userId,
+      action: AuditAction.STORE_UPDATED,
+      entityType: "store",
+      entityId: access.storeId,
+      metadata: { theme: changedFields(input) },
+      ipAddress: client.ipAddress,
+    });
+    return resolveTheme(input);
   });
 }

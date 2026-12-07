@@ -8,7 +8,7 @@ import { Alert } from "@/components/ui/alert";
 import { apiFetch } from "@/lib/api/browser";
 import type { StoreDetails, StoreStatus } from "@/lib/api/types";
 
-import { ErrorBanner, ImageUpload, SmallButton, useMutation } from "./shared";
+import { ErrorBanner, ImageUpload, SmallButton, useMutation } from "../cardapio/shared";
 
 const STATUS_OPTIONS: Array<{ value: Exclude<StoreStatus, "DISABLED">; label: string; description: string }> = [
   { value: "DRAFT", label: "Em configuração", description: "O cardápio não fica visível para clientes." },
@@ -18,7 +18,8 @@ const STATUS_OPTIONS: Array<{ value: Exclude<StoreStatus, "DISABLED">; label: st
 
 const smallVersion = (url: string) => url.replace(/\.webp$/, ".sm.webp");
 
-export function StoreTab({ store }: { store: StoreDetails }) {
+/** Situação da loja (rascunho/aberta/pausada), logo e banner. */
+export function StoreStatus({ store }: { store: StoreDetails }) {
   const { mutate, pending, error } = useMutation();
   const [imageError, setImageError] = useState<string | null>(null);
   const base = `/api/v1/stores/${store.id}`;

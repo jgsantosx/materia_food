@@ -256,7 +256,7 @@ function ProductSheet({ product, onClose }: { product: PublicProduct; onClose: (
         <div>
           {!product.isAvailable ? <p className="mb-2 rounded-xl bg-surface-muted px-3 py-2 text-sm font-semibold">Indisponível no momento</p> : null}
           {product.isAvailable && !store.isAcceptingOrders ? (
-            <p className="mb-2 rounded-xl bg-warning-soft px-3 py-2 text-sm font-semibold text-warning-text">A loja está pausada: você pode montar o pedido, mas só poderá fechá-lo quando ela reabrir.</p>
+            <p className="mb-2 rounded-xl bg-warning-soft px-3 py-2 text-sm font-semibold text-warning-text">{store.closedMessage ?? "A loja não está aceitando pedidos agora."} Você pode montar o pedido e fechá-lo quando ela abrir.</p>
           ) : null}
           {product.description ? <p className="text-muted-foreground">{product.description}</p> : null}
           <div className="mt-2 flex items-center justify-between gap-3">

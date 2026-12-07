@@ -91,6 +91,10 @@ export interface StoreDetails {
   description: string | null;
   logoUrl: string | null;
   bannerUrl: string | null;
+  phone: string | null;
+  whatsappNumber: string | null;
+  email: string | null;
+  address: { street: string | null; number: string | null; complement: string | null; district: string | null; city: string | null; state: string | null; postalCode: string | null };
 }
 
 /** Valores monetários chegam como string decimal ("29.90"); nunca converter para float. */
@@ -224,8 +228,46 @@ export interface PublicMenu {
     deliveryFeeMode: DeliveryFeeMode;
     acceptedPaymentMethods: PaymentMethod[];
     pickupInstructions: string | null;
+    /** Por que não está recebendo pedidos agora (pausada, fechada no horário…). */
+    closedMessage: string | null;
+    schedule: StoreSchedule;
+    openingHours: OpeningInterval[];
+    theme: StoreTheme;
   };
   categories: PublicCategory[];
+}
+
+// --- Loja: horários e tema (Fase 5) ------------------------------------------
+
+/** dayOfWeek: 0 = domingo. closesAt menor que opensAt = vira a madrugada; "24:00" = meia-noite. */
+export interface OpeningInterval {
+  dayOfWeek: number;
+  opensAt: string;
+  closesAt: string;
+}
+
+export interface StoreSchedule {
+  configured: boolean;
+  isOpenNow: boolean;
+  closesAt: string | null;
+  nextOpening: { dayOfWeek: number; opensAt: string; daysAhead: number } | null;
+}
+
+export interface OpeningHours {
+  timezone: string;
+  intervals: OpeningInterval[];
+  schedule: StoreSchedule;
+}
+
+export type CornerStyle = "rounded" | "soft" | "square";
+
+export interface StoreTheme {
+  primaryColor: string | null;
+  backgroundColor: string | null;
+  cornerStyle: CornerStyle;
+  primaryHoverColor: string | null;
+  primaryForegroundColor: string | null;
+  radius: string;
 }
 
 // --- Carrinho, checkout e pedidos (Fase 4) ------------------------------------
@@ -290,6 +332,7 @@ export interface CheckoutPreview {
   deliveryZone: { name: string; estimatedMinMinutes: number; estimatedMaxMinutes: number } | null;
   canPlaceOrder: boolean;
   issues: CheckoutIssue[];
+  coupon: { code: string; discount: Money } | null;
 }
 
 export interface OrderItem {
@@ -324,6 +367,7 @@ export interface OrderTracking extends OrderAmounts {
   deliveryArea: { district: string; city: string } | null;
   canCancel: boolean;
   cancellationReason: string | null;
+  couponCode: string | null;
   timeline: Array<{ status: OrderStatus; at: string }>;
   createdAt: string;
   store: {
@@ -353,13 +397,22 @@ export interface OrderListItem {
   customerName: string;
   district: string | null;
   total: Money;
+  discountTotal: Money;
+  couponCode: string | null;
   itemsCount: number;
   items: OrderItem[];
   notes: string | null;
   estimatedMinutes: number | null;
+  delivery: { status: DeliveryStatus; courierId: string | null; courierName: string | null; failureReason: string | null } | null;
   createdAt: string;
+  confirmedAt: string | null;
+  readyAt: string | null;
+  dispatchedAt: string | null;
+  deliveredAt: string | null;
   allowedTransitions: OrderStatus[];
 }
+
+export type DeliveryStatus = "PENDING" | "ASSIGNED" | "PICKED_UP" | "DELIVERED" | "FAILED" | "CANCELED";
 
 export interface StaffOrder extends OrderAmounts {
   id: string;
@@ -373,8 +426,14 @@ export interface StaffOrder extends OrderAmounts {
   items: OrderItem[];
   notes: string | null;
   estimatedMinutes: number | null;
+  couponCode: string | null;
   delivery: {
-    status: string;
+    status: DeliveryStatus;
+    courier: { id: string; name: string; phone: string | null } | null;
+    assignedAt: string | null;
+    pickedUpAt: string | null;
+    failedAt: string | null;
+    failureReason: string | null;
     zoneName: string | null;
     fee: Money;
     distanceKm: string | null;
@@ -424,10 +483,54 @@ export interface CustomerSummary {
   ordersCount: number;
   totalSpent: Money;
   lastOrderAt: string | null;
+  anonymizedAt: string | null;
   createdAt: string;
 }
 
 export interface CustomerDetail extends CustomerSummary {
   addresses: Array<{ id: string; street: string; number: string; complement: string | null; district: string; city: string; state: string; postalCode: string | null; reference: string | null; lastUsedAt: string }>;
   recentOrders: Array<{ id: string; number: number; status: OrderStatus; total: Money; fulfillmentType: FulfillmentType; createdAt: string }>;
+}
+
+// --- Cupons e entregadores (Fase 5) ----------------------------------------------
+
+export type CouponState = "ACTIVE" | "SCHEDULED" | "EXPIRED" | "EXHAUSTED" | "INACTIVE";
+
+export interface Coupon {
+  id: string;
+  code: string;
+  description: string | null;
+  discountType: "PERCENTAGE" | "FIXED_AMOUNT";
+  discountValue: string;
+  maxDiscountAmount: Money | null;
+  minimumOrderAmount: Money | null;
+  scope: "ORDER" | "ITEMS";
+  productIds: string[];
+  categoryIds: string[];
+  startsAt: string | null;
+  expiresAt: string | null;
+  usageLimit: number | null;
+  usageLimitPerCustomer: number | null;
+  usageCount: number;
+  isActive: boolean;
+  state: CouponState;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Courier {
+  id: string;
+  name: string;
+  phone: string;
+  vehicleType: string | null;
+  userId: string | null;
+  userName: string | null;
+  isActive: boolean;
+  activeDeliveries: number;
+  createdAt: string;
+}
+
+export interface CourierCandidate {
+  userId: string;
+  name: string;
 }

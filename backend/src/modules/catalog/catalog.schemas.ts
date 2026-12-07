@@ -1,3 +1,4 @@
+import { publicScheduleSchema, storeThemeSchema } from "@/modules/stores/stores.schemas";
 import { z } from "@/shared/validators/zod";
 
 /** Schemas de SAÍDA do cardápio público (documentação OpenAPI). */
@@ -60,6 +61,10 @@ export const publicMenuSchema = z
       }),
       status: z.enum(["ACTIVE", "PAUSED"]),
       isAcceptingOrders: z.boolean(),
+      closedMessage: z.string().nullable(),
+      schedule: publicScheduleSchema,
+      openingHours: z.array(z.object({ dayOfWeek: z.number().int(), opensAt: z.string(), closesAt: z.string() })),
+      theme: storeThemeSchema,
       acceptsDelivery: z.boolean(),
       acceptsPickup: z.boolean(),
       minimumOrderAmount: z.string(),

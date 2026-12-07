@@ -96,7 +96,7 @@ async function statsFor(db: TenantDb, storeId: string, customerIds: readonly str
   return stats;
 }
 
-const customerSelect = { id: true, name: true, phone: true, createdAt: true } as const;
+const customerSelect = { id: true, name: true, phone: true, anonymizedAt: true, createdAt: true } as const;
 type CustomerRow = Prisma.CustomerGetPayload<{ select: typeof customerSelect }>;
 
 function summary(row: CustomerRow, stats: CustomerStats | undefined) {
@@ -107,6 +107,8 @@ function summary(row: CustomerRow, stats: CustomerStats | undefined) {
     ordersCount: stats?.ordersCount ?? 0,
     totalSpent: stats?.totalSpent ?? "0.00",
     lastOrderAt: stats?.lastOrderAt ?? null,
+    /** LGPD: dados pessoais removidos (Fase 5). */
+    anonymizedAt: row.anonymizedAt?.toISOString() ?? null,
     createdAt: row.createdAt.toISOString(),
   };
 }

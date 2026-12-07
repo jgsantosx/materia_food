@@ -7,6 +7,8 @@ import { Alert } from "@/components/ui/alert";
 import { apiRequest } from "@/lib/api/client";
 import type { PublicMenu } from "@/lib/api/types";
 import { formatMoney, whatsappLink } from "@/lib/format";
+import { scheduleBadge, weeklyLines } from "@/lib/store/schedule";
+import { storeThemeStyle } from "@/lib/store/theme";
 
 import { MenuView } from "./menu-view";
 import { CartProvider, RecentOrderBanner } from "./storefront-cart";
@@ -51,7 +53,7 @@ export default async function StorePage({ params }: Props) {
   const hasMinimum = store.minimumOrderAmount !== "0.00";
 
   return (
-    <div data-scope="storefront" className="min-h-dvh bg-background pb-[max(2rem,env(safe-area-inset-bottom))]">
+    <div data-scope="storefront" style={storeThemeStyle(store.theme)} className="min-h-dvh bg-background pb-[max(2rem,env(safe-area-inset-bottom))]">
       <header>
         <div className="relative aspect-[16/7] max-h-72 w-full overflow-hidden bg-inverse sm:aspect-[16/5]">
           {store.bannerUrl ? (
@@ -75,7 +77,7 @@ export default async function StorePage({ params }: Props) {
             <li
               className={`rounded-control px-3 py-1 font-semibold ${store.isAcceptingOrders ? "bg-success-soft text-success-text" : "bg-warning-soft text-warning-text"}`}
             >
-              {store.isAcceptingOrders ? "Aberta" : "Pausada no momento"}
+              {scheduleBadge(store.schedule, store.isAcceptingOrders)}
             </li>
             <li className="rounded-control bg-surface px-3 py-1">~{store.defaultPreparationMinutes} min</li>
             {store.acceptsDelivery ? <li className="rounded-control bg-surface px-3 py-1">Entrega</li> : null}
@@ -83,6 +85,24 @@ export default async function StorePage({ params }: Props) {
             {hasMinimum ? <li className="rounded-control bg-surface px-3 py-1">Pedido mínimo {formatMoney(store.minimumOrderAmount)}</li> : null}
           </ul>
           {place ? <p className="mt-2 text-xs text-muted-foreground">{place}</p> : null}
+          {!store.isAcceptingOrders && store.closedMessage ? (
+            <div className="mt-3">
+              <Alert tone="info">{store.closedMessage} Você pode ver o cardápio à vontade.</Alert>
+            </div>
+          ) : null}
+          {store.openingHours.length > 0 ? (
+            <details className="mt-3 rounded-card bg-surface px-4 py-2 text-sm shadow-card">
+              <summary className="flex min-h-11 cursor-pointer items-center font-semibold">Horários de funcionamento</summary>
+              <dl className="flex flex-col gap-1 pb-2">
+                {weeklyLines(store.openingHours).map((line) => (
+                  <div key={line.dayOfWeek} className="flex justify-between gap-3">
+                    <dt>{line.label}</dt>
+                    <dd className={line.text === "Fechado" ? "text-muted-foreground" : ""}>{line.text}</dd>
+                  </div>
+                ))}
+              </dl>
+            </details>
+          ) : null}
           {store.whatsappNumber ? (
             <a
               href={whatsappLink(store.whatsappNumber, `Olá, ${store.name}!`)}

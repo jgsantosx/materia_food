@@ -20,6 +20,7 @@ export const customerSummarySchema = z
     ordersCount: z.number().int().meta({ description: "Pedidos nesta loja (exceto cancelados/recusados)" }),
     totalSpent: moneyOut,
     lastOrderAt: z.iso.datetime().nullable(),
+    anonymizedAt: z.iso.datetime().nullable(),
     createdAt: z.iso.datetime(),
   })
   .meta({ id: "CustomerSummary" });
@@ -47,3 +48,8 @@ export const customerDetailSchema = customerSummarySchema
     ),
   })
   .meta({ id: "CustomerDetail" });
+
+/** Anonimização é irreversível: a requisição precisa confirmar explicitamente. */
+export const anonymizeCustomerBodySchema = z.object({
+  confirmation: z.literal("ANONIMIZAR", { error: 'digite ANONIMIZAR para confirmar' }),
+});

@@ -108,6 +108,9 @@ function CheckoutSteps({ store, saved }: { store: Store; saved: SavedProfile | n
   const [needsChange, setNeedsChange] = useState(false);
   const [changeFor, setChangeFor] = useState("");
   const [notes, setNotes] = useState("");
+  const [couponInput, setCouponInput] = useState("");
+  const [coupon, setCoupon] = useState("");
+  const [couponError, setCouponError] = useState<string | null>(null);
   const [preview, setPreview] = useState<CheckoutPreview | null>(null);
   const [error, setError] = useState<ApiErrorPayload | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -132,7 +135,8 @@ function CheckoutSteps({ store, saved }: { store: Store; saved: SavedProfile | n
     reference: address.reference,
     ...(coordinates ?? {}),
   });
-  const orderBase = () => ({
+  const orderBase = (couponCode = coupon) => ({
+    ...(couponCode ? { couponCode } : {}),
     fulfillmentType: fulfillment,
     ...(fulfillment === "DELIVERY" ? { address: addressBody() } : {}),
     ...(payment ? { paymentMethod: payment } : {}),
@@ -201,6 +205,30 @@ function CheckoutSteps({ store, saved }: { store: Store; saved: SavedProfile | n
     );
   }
 
+  /** O cupom é conferido na revisão do servidor; inválido, sai do pedido e o motivo fica ao lado do campo. */
+  async function applyCoupon(code: string) {
+    const trimmed = code.trim().toUpperCase();
+    setCouponError(null);
+    if (!trimmed) return;
+    const result = await runPreview(orderBase(trimmed));
+    if (!result) return;
+    const issue = result.issues.find((entry) => entry.code.startsWith("COUPON_"));
+    if (issue || !result.coupon) {
+      setCouponError(issue?.message ?? "Cupom não aplicado.");
+      await runPreview(orderBase(""));
+      return;
+    }
+    setCoupon(result.coupon.code);
+    setCouponInput(result.coupon.code);
+  }
+
+  async function removeCoupon() {
+    setCoupon("");
+    setCouponInput("");
+    setCouponError(null);
+    await runPreview(orderBase(""));
+  }
+
   async function placeOrder() {
     if (!preview || !payment) return;
     const body = { ...orderBase(), customer: { name: name.trim(), phone }, notes, expectedTotal: preview.total };
@@ -233,6 +261,15 @@ function CheckoutSteps({ store, saved }: { store: Store; saved: SavedProfile | n
       }
       if (result.status === 0) {
         setError({ ...result.error, message: "Sem conexão. Tente de novo: o mesmo pedido não será duplicado." });
+        return;
+      }
+      if (result.error.code.startsWith("COUPON_")) {
+        // Ex.: o último uso foi para outro pedido, ou o limite por cliente (conferido pelo telefone).
+        idempotency.current = null;
+        setCoupon("");
+        setCouponError(result.error.message);
+        await runPreview(orderBase(""));
+        setNotice("O cupom não pôde ser usado neste pedido. Confira o novo total antes de confirmar.");
         return;
       }
       const fields = Object.keys(fieldErrors(result.error));
@@ -270,7 +307,7 @@ function CheckoutSteps({ store, saved }: { store: Store; saved: SavedProfile | n
         ))}
       </ol>
 
-      {!store.isAcceptingOrders ? <Alert tone="danger">A loja não está aceitando pedidos agora.</Alert> : null}
+      {!store.isAcceptingOrders ? <Alert tone="danger">{store.closedMessage ?? "A loja não está aceitando pedidos agora."}</Alert> : null}
       <div ref={messageRef} className="flex flex-col gap-3 empty:hidden">
         {notice ? <Alert tone="info">{notice}</Alert> : null}
         {error ? (
@@ -382,9 +419,44 @@ function CheckoutSteps({ store, saved }: { store: Store; saved: SavedProfile | n
           </ul>
           <dl className="flex flex-col gap-1 border-t border-border pt-3 text-sm">
             <Row label="Subtotal" value={formatMoney(preview.subtotal)} />
+            {preview.discountTotal !== "0.00" ? <Row label={`Desconto${preview.coupon ? ` · ${preview.coupon.code}` : ""}`} value={`− ${formatMoney(preview.discountTotal)}`} /> : null}
             {fulfillment === "DELIVERY" ? <Row label={`Entrega${preview.deliveryZone ? ` · ${preview.deliveryZone.name}` : ""}`} value={preview.deliveryFee === "0.00" ? "Grátis" : formatMoney(preview.deliveryFee)} /> : null}
             <Row label="Total" value={formatMoney(preview.total)} strong />
           </dl>
+          <form
+            className="flex flex-col gap-1.5"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void applyCoupon(couponInput);
+            }}
+          >
+            {coupon ? (
+              <div className="flex items-center justify-between gap-3 rounded-xl bg-success-soft px-3 py-2 text-sm text-success-text">
+                <span>
+                  Cupom <strong className="font-mono">{coupon}</strong> aplicado
+                </span>
+                <button type="button" className="min-h-11 font-semibold underline" onClick={() => void removeCoupon()} disabled={busy}>
+                  Remover
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-end gap-2">
+                <TextField
+                  className="flex-1"
+                  label="Cupom de desconto"
+                  value={couponInput}
+                  maxLength={40}
+                  autoCapitalize="characters"
+                  autoComplete="off"
+                  onChange={(event) => setCouponInput(event.target.value)}
+                  error={couponError ?? undefined}
+                />
+                <Button type="submit" variant="ghost" disabled={busy || couponInput.trim().length === 0} className={couponError ? "mb-7" : ""}>
+                  Aplicar
+                </Button>
+              </div>
+            )}
+          </form>
           <div className="rounded-xl bg-surface-muted p-3 text-sm">
             <p>
               <strong>{name}</strong> · {phone}
@@ -396,10 +468,10 @@ function CheckoutSteps({ store, saved }: { store: Store; saved: SavedProfile | n
             </p>
             <p className="text-muted-foreground">Previsão: cerca de {preview.estimatedMinutes} min</p>
           </div>
-          {preview.issues.length > 0 ? (
+          {preview.issues.some((issue) => !issue.code.startsWith("COUPON_")) ? (
             <Alert tone="danger" title="Ainda não dá para fechar o pedido">
               <ul className="list-disc pl-4">
-                {preview.issues.map((issue) => (
+                {preview.issues.filter((issue) => !issue.code.startsWith("COUPON_")).map((issue) => (
                   <li key={issue.code}>{issue.message}</li>
                 ))}
               </ul>

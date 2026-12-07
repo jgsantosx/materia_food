@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { LiveBadge } from "@/components/live-badge";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { TextAreaField } from "@/components/ui/fields";
@@ -10,16 +11,16 @@ import { Sheet } from "@/components/ui/sheet";
 import { TextField } from "@/components/ui/text-field";
 import { apiFetch } from "@/lib/api/browser";
 import type { ApiErrorPayload, OrderListItem, OrderStatus, StaffOrder } from "@/lib/api/types";
-import { formatDateTime, formatMoney, formatTime, ORDER_STATUS_LABELS, PAYMENT_METHOD_LABELS, whatsappLink } from "@/lib/format";
+import { DELIVERY_STATUS_LABELS, formatDateTime, formatMoney, formatTime, ORDER_STATUS_LABELS, PAYMENT_METHOD_LABELS, startOfTodayIso, whatsappLink } from "@/lib/format";
+import { useAlertSound } from "@/lib/store/alert-sound";
+import { useStoreEvents } from "@/lib/store/use-store-events";
 
 /**
  * Quadro de pedidos. Lista e transições vêm da API: os botões mostrados são os
  * `allowedTransitions` que o servidor calculou para o membro logado, e cada
  * mudança envia a `version` exibida (se outra pessoa mexeu antes, 409 e recarrega).
- * Atualiza a cada 10 s com a aba visível (SSE fica para a Fase 5).
+ * Atualiza em tempo real (SSE); sem o fluxo, a cada 10 s com a aba visível.
  */
-
-const POLL_MS = 10_000;
 
 const COLUMNS: Array<{ status: OrderStatus; title: string }> = [
   { status: "PLACED", title: "Novos" },
@@ -29,9 +30,13 @@ const COLUMNS: Array<{ status: OrderStatus; title: string }> = [
   { status: "OUT_FOR_DELIVERY", title: "Em entrega" },
 ];
 
-const NEEDS_REASON: ReadonlySet<OrderStatus> = new Set(["REJECTED", "CANCELED"]);
+/** Recusar, cancelar e "não entregue" (volta da rota para a loja) exigem motivo. */
+function needsReason(from: OrderStatus, to: OrderStatus): boolean {
+  return to === "REJECTED" || to === "CANCELED" || (from === "OUT_FOR_DELIVERY" && to === "READY");
+}
 
-function actionLabel(status: OrderStatus, fulfillment: "DELIVERY" | "PICKUP"): string {
+function actionLabel(status: OrderStatus, fulfillment: "DELIVERY" | "PICKUP", from?: OrderStatus): string {
+  if (from === "OUT_FOR_DELIVERY" && status === "READY") return "Não entregue";
   switch (status) {
     case "CONFIRMED":
       return "Aceitar";
@@ -74,6 +79,11 @@ export function OrdersBoard({ storeId, storeSlug, timeZone }: { storeId: string;
   const [busyId, setBusyId] = useState<string | null>(null);
   const known = useRef<Set<string> | null>(null);
   const [fresh, setFresh] = useState<ReadonlySet<string>>(new Set());
+  const sound = useAlertSound("pedidos");
+  const playRef = useRef(sound.play);
+  useEffect(() => {
+    playRef.current = sound.play;
+  });
 
   const loadActive = useCallback(
     () =>
@@ -87,7 +97,11 @@ export function OrdersBoard({ storeId, storeSlug, timeZone }: { storeId: string;
         setUpdatedAt(Date.now());
         // Destaca pedidos que chegaram desde a última atualização.
         const ids = new Set(result.data.map((order) => order.id));
-        if (known.current) setFresh(new Set([...ids].filter((id) => !known.current?.has(id))));
+        if (known.current) {
+          const arrived = [...ids].filter((id) => !known.current?.has(id));
+          setFresh(new Set(arrived));
+          if (arrived.length > 0) playRef.current();
+        }
         known.current = ids;
       }),
     [storeId],
@@ -95,33 +109,18 @@ export function OrdersBoard({ storeId, storeSlug, timeZone }: { storeId: string;
 
   const loadFinished = useCallback(
     (q: string) => {
-      const start = new Date();
-      start.setHours(0, 0, 0, 0);
       const query = new URLSearchParams({ status: "finished", sort: "-createdAt", pageSize: "100" });
       if (q.trim()) query.set("q", q.trim());
-      else query.set("from", start.toISOString());
+      else query.set("from", startOfTodayIso(timeZone)); // "hoje" no fuso da LOJA
       return apiFetch<OrderListItem[]>(`/api/v1/stores/${storeId}/orders?${query}`).then((result) => {
         if (result.ok) setFinished(result.data);
         else if (result.status !== 0) setError(result.error);
       });
     },
-    [storeId],
+    [storeId, timeZone],
   );
 
-  useEffect(() => {
-    void loadActive();
-    const timer = setInterval(() => {
-      if (document.visibilityState === "visible") void loadActive();
-    }, POLL_MS);
-    const onVisible = () => {
-      if (document.visibilityState === "visible") void loadActive();
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [loadActive]);
+  const live = useStoreEvents(storeId, () => void loadActive());
 
   useEffect(() => {
     if (tab === "finished") void loadFinished("");
@@ -155,8 +154,18 @@ export function OrdersBoard({ storeId, storeSlug, timeZone }: { storeId: string;
             Finalizados
           </TabButton>
         </div>
-        <div className="flex items-center gap-3 text-xs text-muted-foreground">
-          {updatedAt ? <span role="status">Atualizado às {formatTime(new Date(updatedAt).toISOString(), timeZone)}</span> : null}
+        <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+          <LiveBadge status={live} />
+          {updatedAt ? <span>Atualizado às {formatTime(new Date(updatedAt).toISOString(), timeZone)}</span> : null}
+          <button
+            type="button"
+            role="switch"
+            aria-checked={sound.enabled}
+            onClick={sound.toggle}
+            className={`inline-flex min-h-9 items-center rounded-control px-3 font-semibold ${sound.enabled ? "bg-inverse text-inverse-foreground" : "border border-border bg-surface text-foreground"}`}
+          >
+            {sound.enabled ? "Som ligado" : "Ligar som"}
+          </button>
           <Link href={`/loja/${storeSlug}`} target="_blank" className="font-semibold text-foreground underline">
             Ver loja
           </Link>
@@ -189,7 +198,8 @@ export function OrdersBoard({ storeId, storeSlug, timeZone }: { storeId: string;
                   </h2>
                   {items.length === 0 ? <p className="px-2 pb-2 text-xs text-muted-foreground">Nenhum pedido.</p> : null}
                   {items.map((order) => {
-                    const primary = order.allowedTransitions.find((status) => !NEEDS_REASON.has(status));
+                    const primary = order.allowedTransitions.find((status) => !needsReason(order.status, status));
+                    const noCourier = order.fulfillmentType === "DELIVERY" && order.status === "READY" && !order.delivery?.courierId;
                     const waited = minutesSince(order.createdAt, now);
                     const late = order.estimatedMinutes !== null && waited > order.estimatedMinutes;
                     return (
@@ -212,7 +222,14 @@ export function OrdersBoard({ storeId, storeSlug, timeZone }: { storeId: string;
                             {order.items.map((item) => `${item.quantity}× ${item.name}`).join(", ")}
                           </span>
                           {order.notes ? <span className="text-xs font-semibold text-warning-text">Obs.: {order.notes}</span> : null}
+                          {order.delivery?.courierName ? <span className="text-xs">Entregador: {order.delivery.courierName}</span> : null}
+                          {order.delivery?.status === "FAILED" ? <span className="text-xs font-semibold text-danger-text">Não entregue: {order.delivery.failureReason}</span> : null}
                         </button>
+                        {noCourier ? (
+                          <Link href={`/painel/lojas/${storeId}/entregas`} className="rounded-lg bg-warning-soft px-2 py-1 text-xs font-semibold text-warning-text underline">
+                            Sem entregador — atribuir em Entregas
+                          </Link>
+                        ) : null}
                         {primary ? (
                           <Button className="min-h-10 px-3 text-sm" loading={busyId === order.id} onClick={() => quickAction(order, primary)}>
                             {actionLabel(primary, order.fulfillmentType)}
@@ -342,14 +359,15 @@ function OrderDetailSheet({
 
   async function apply(status: OrderStatus) {
     if (!order) return;
-    if (NEEDS_REASON.has(status) && reasonFor !== status) {
+    const reasonNeeded = needsReason(order.status, status);
+    if (reasonNeeded && reasonFor !== status) {
       setReasonFor(status);
       setReason("");
       return;
     }
     setPending(status);
     setError(null);
-    const result = await sendTransition(storeId, order.id, status, order.version, NEEDS_REASON.has(status) ? reason.trim() : undefined);
+    const result = await sendTransition(storeId, order.id, status, order.version, reasonNeeded ? reason.trim() : undefined);
     setPending(null);
     if (result.ok) {
       setOrder(result.data);
@@ -357,7 +375,7 @@ function OrderDetailSheet({
       onChanged();
     } else {
       setError(result.error);
-      if (result.error.code === "ORDER_VERSION_CONFLICT" || result.error.code === "INVALID_STATUS_TRANSITION") {
+      if (result.error.code === "ORDER_VERSION_CONFLICT" || result.error.code === "INVALID_STATUS_TRANSITION" || result.error.code === "COURIER_REQUIRED") {
         void load();
         onChanged();
       }
@@ -365,8 +383,8 @@ function OrderDetailSheet({
   }
 
   const title = order ? `Pedido #${order.number}` : "Pedido";
-  const forward = order?.allowedTransitions.filter((status) => !NEEDS_REASON.has(status)) ?? [];
-  const stops = order?.allowedTransitions.filter((status) => NEEDS_REASON.has(status)) ?? [];
+  const forward = order ? order.allowedTransitions.filter((status) => !needsReason(order.status, status)) : [];
+  const stops = order ? order.allowedTransitions.filter((status) => needsReason(order.status, status)) : [];
 
   const footer =
     order && order.allowedTransitions.length > 0 ? (
@@ -374,7 +392,9 @@ function OrderDetailSheet({
         {reasonFor ? (
           <>
             <TextAreaField
-              label={reasonFor === "REJECTED" ? "Motivo da recusa (o cliente verá)" : "Motivo do cancelamento (o cliente verá)"}
+              label={
+                reasonFor === "REJECTED" ? "Motivo da recusa (o cliente verá)" : reasonFor === "READY" ? "Por que não foi entregue?" : "Motivo do cancelamento (o cliente verá)"
+              }
               rows={2}
               maxLength={500}
               value={reason}
@@ -385,7 +405,7 @@ function OrderDetailSheet({
                 Voltar
               </Button>
               <Button className="flex-1" onClick={() => apply(reasonFor)} loading={pending === reasonFor} disabled={reason.trim().length === 0}>
-                Confirmar: {actionLabel(reasonFor, order.fulfillmentType)}
+                Confirmar: {actionLabel(reasonFor, order.fulfillmentType, order.status)}
               </Button>
             </div>
           </>
@@ -398,7 +418,7 @@ function OrderDetailSheet({
             ))}
             {stops.map((status) => (
               <Button key={status} variant="ghost" onClick={() => apply(status)} disabled={pending !== null}>
-                {actionLabel(status, order.fulfillmentType)}
+                {actionLabel(status, order.fulfillmentType, order.status)}
               </Button>
             ))}
           </div>
@@ -455,6 +475,21 @@ function OrderDetailSheet({
                   .filter(Boolean)
                   .join(" · ")}
               </p>
+              <p className="mt-1">
+                {DELIVERY_STATUS_LABELS[order.delivery.status] ?? order.delivery.status}
+                {order.delivery.courier ? ` · ${order.delivery.courier.name}` : ""}
+                {order.delivery.courier?.phone ? (
+                  <a className="ml-2 underline" href={`tel:${order.delivery.courier.phone}`}>
+                    {order.delivery.courier.phone}
+                  </a>
+                ) : null}
+              </p>
+              {order.delivery.failureReason ? <p className="font-semibold text-danger-text">Não entregue: {order.delivery.failureReason}</p> : null}
+              {order.status !== "OUT_FOR_DELIVERY" && !order.delivery.courier && order.status !== "DELIVERED" && order.status !== "CANCELED" && order.status !== "REJECTED" ? (
+                <Link href={`/painel/lojas/${storeId}/entregas`} className="mt-1 inline-block font-semibold underline">
+                  Atribuir entregador em Entregas
+                </Link>
+              ) : null}
             </section>
           ) : null}
 
@@ -483,6 +518,7 @@ function OrderDetailSheet({
           <section>
             <dl className="flex flex-col gap-1">
               <Line label="Subtotal" value={formatMoney(order.subtotal)} />
+              {order.discountTotal !== "0.00" ? <Line label={`Desconto${order.couponCode ? ` (cupom ${order.couponCode})` : ""}`} value={`− ${formatMoney(order.discountTotal)}`} /> : null}
               {order.fulfillmentType === "DELIVERY" ? <Line label="Entrega" value={formatMoney(order.deliveryFee)} /> : null}
               <Line label="Total" value={formatMoney(order.total)} strong />
               <Line

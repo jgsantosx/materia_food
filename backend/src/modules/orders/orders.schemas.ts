@@ -102,6 +102,7 @@ export const orderTrackingSchema = z
     customerFirstName: z.string(),
     items: z.array(orderItemSchema),
     ...amounts,
+    couponCode: z.string().nullable(),
     notes: z.string().nullable(),
     estimatedMinutes: z.number().int().nullable(),
     deliveryArea: z.object({ district: z.string(), city: z.string() }).nullable(),
@@ -137,11 +138,20 @@ export const orderListItemSchema = z
     customerName: z.string(),
     district: z.string().nullable(),
     total: moneyOut,
+    discountTotal: moneyOut,
+    couponCode: z.string().nullable(),
     itemsCount: z.number().int(),
     items: z.array(orderItemSchema),
     notes: z.string().nullable(),
     estimatedMinutes: z.number().int().nullable(),
+    delivery: z
+      .object({ status: z.string(), courierId: z.uuid().nullable(), courierName: z.string().nullable(), failureReason: z.string().nullable() })
+      .nullable(),
     createdAt: z.iso.datetime(),
+    confirmedAt: z.iso.datetime().nullable().meta({ description: "Entrada na cozinha (aceite)" }),
+    readyAt: z.iso.datetime().nullable(),
+    dispatchedAt: z.iso.datetime().nullable(),
+    deliveredAt: z.iso.datetime().nullable(),
     allowedTransitions: z.array(statusSchema).meta({ description: "Próximos status que o membro logado pode aplicar" }),
   })
   .meta({ id: "OrderListItem" });
@@ -155,11 +165,17 @@ export const staffOrderSchema = z
     customer: z.object({ id: z.uuid(), name: z.string(), phone: z.string().nullable().meta({ description: "Só para quem atende ou entrega" }) }),
     items: z.array(orderItemSchema),
     ...amounts,
+    couponCode: z.string().nullable(),
     notes: z.string().nullable(),
     estimatedMinutes: z.number().int().nullable(),
     delivery: z
       .object({
         status: z.string(),
+        courier: z.object({ id: z.uuid(), name: z.string(), phone: z.string().nullable() }).nullable(),
+        assignedAt: z.iso.datetime().nullable(),
+        pickedUpAt: z.iso.datetime().nullable(),
+        failedAt: z.iso.datetime().nullable(),
+        failureReason: z.string().nullable(),
         zoneName: z.string().nullable(),
         fee: moneyOut,
         distanceKm: z.string().nullable(),

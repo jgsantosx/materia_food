@@ -16,8 +16,8 @@ configurações próprios, **isolados** dos demais.
 | 1. Fundação | Estrutura, Docker, Postgres (papéis owner/app), Prisma + schema completo v1, env validado, erros/respostas padronizados, health, OpenAPI, frontend com design tokens | ✅ validada |
 | 2. Multi-tenant + Auth | RLS, contexto de tenant, cadastro/login/sessões/senha, RBAC, CSRF, rate limit, empresas/lojas/equipe, auditoria, painel SaaS via API, telas de conta | ✅ validada |
 | 3. Catálogo | Categorias, produtos, fotos, adicionais reutilizáveis, disponibilidade, logo/banner, cardápio público com cache, painel de cardápio e página da loja | ✅ validada |
-| 4. Clientes e pedidos | Compra sem cadastro (sessão de visitante), carrinho, checkout em 4 passos idempotente, cálculo no servidor, máquina de estados, acompanhamento por link, pagamento presencial, zonas de entrega, quadro de pedidos, clientes | ✅ concluída, aguardando validação |
-| 5. Operação | Tema e horários, KDS em tempo real, entregadores, cupons, LGPD (exportar/anonimizar) | ⏳ |
+| 4. Clientes e pedidos | Compra sem cadastro (sessão de visitante), carrinho, checkout em 4 passos idempotente, cálculo no servidor, máquina de estados, acompanhamento por link, pagamento presencial, zonas de entrega, quadro de pedidos, clientes | ✅ validada |
+| 5. Operação | Tema e horários da loja, KDS e quadro em tempo real (SSE), entregadores e despacho, cupons, LGPD (exportar/anonimizar) | ✅ concluída, aguardando validação |
 | 6. Pagamentos | Gateways, Mercado Pago, webhooks | ⏳ |
 | 7. Produção | Hardening, Caddy, backups, deploy em VPS | ⏳ |
 
@@ -225,6 +225,31 @@ npm test
     na conclusão; retirada; recusa/cancelamento exigem motivo e devolvem o estoque; cozinha não vê
     telefone/endereço; entregador só vê pedidos atribuídos; outra empresa → 404; filtros e paginação;
     clientes (só quem pediu na loja, busca, detalhe); configurações e zonas (bairro repetido → 409).
+- **Operação — Fase 5** (`api/store-management.test.ts`, `api/coupons.test.ts`, `api/deliveries.test.ts`,
+  `api/customer-privacy.test.ts`):
+  - **horários:** fora do horário o cardápio mostra "Abre … às 18:00" e revisão/pedido respondem
+    `STORE_CLOSED`; 24 h e lista vazia voltam a vender; sobreposição (inclusive sábado→domingo),
+    abertura = fechamento e formato inválido recusados; só quem gerencia a loja altera;
+  - **tema:** cores normalizadas, hover e cor do texto calculados, tema no cardápio público; fundo
+    escuro, CSS injetado e estilo inexistente recusados; cozinha não altera;
+  - **cupons:** percentual com teto e mínimo; **total adulterado → `TOTAL_CHANGED`**; uso contado e
+    devolvido no cancelamento e na recusa; valor fixo limitado ao subtotal elegível; escopo por produto e
+    categoria; inexistente/outra loja/inativo/vencido/futuro/abaixo do mínimo; **limite por cliente
+    pelo telefone** (com máscara diferente); **dois pedidos simultâneos pelo último uso → um só**;
+    código único, regras entre campos, alvo de outra loja, limite abaixo do uso, exclusão arquiva o
+    usado e apaga o não usado;
+  - **entregas:** sair sem entregador → `409 COURIER_REQUIRED`; **fluxo completo** com entregador
+    vinculado: ele vê só o pedido dele (com endereço e telefone), sai, não entrega (motivo
+    obrigatório), o pedido volta para a loja, é reatribuído e entregue, histórico completo; vínculo só
+    com papel Entregador e uma vez; retirada não recebe entregador; inativo e de outra empresa
+    recusados; entregador ocupado não é removido; cozinha não vê a equipe;
+  - **SSE:** a equipe recebe `order.created`/`order.updated` sem dados do cliente; o entregador só
+    recebe depois da atribuição; sem sessão → 401; outra empresa → 404;
+  - **LGPD:** exportação completa; anonimização exige confirmação, é recusada com pedido em
+    andamento, mantém valores e bairro, apaga endereços e observações, não repete, audita sem dados
+    pessoais e libera o telefone para um cadastro novo; só o proprietário.
+- **Unitários da Fase 5:** horários (madrugada, meia-noite, 24 h, sobreposição entre dias, próxima
+  abertura, mensagens) e tema (contraste em toda a faixa de cinzas, hover, fallback).
 - **Unitários da Fase 4:** cálculo do item (promoção, adicionais, todos os problemas de uma vez,
   Decimal exato), máquina de estados (caminhos, modalidade, terminais, botões por papel), taxa de
   entrega (bairro/cidade, menor raio, localização exigida, frete grátis, haversine), UUID v7
@@ -422,13 +447,92 @@ curl -s "${H[@]}" -d "{\"token\":\"$TOKEN\"}" $P/orders/track | j 'd["data"]["st
 # 7. Equipe: pular etapa → 409; caminho completo com a versão exibida; pagamento recebido na conclusão
 ORDER=$(curl -s -b /tmp/fc.cookies "$B/orders?status=active" | j 'd["data"][0]["id"]')
 curl -s -b /tmp/fc.cookies "${H[@]}" -d '{"status":"DELIVERED"}' $B/orders/$ORDER/status | j 'd["error"]["code"]'
-V=0; for S in CONFIRMED PREPARING READY OUT_FOR_DELIVERY DELIVERED; do
+# (Fase 5: sair para entrega exige entregador — cadastre e atribua antes do loop)
+COURIER=$(curl -s -b /tmp/fc.cookies "${H[@]}" -d '{"name":"Carlos","phone":"(21) 98888-7777"}' $B/couriers | id)
+curl -s -o /dev/null -w "entregador %{http_code}\n" -b /tmp/fc.cookies "${H[@]}" -X PUT -d "{\"courierId\":\"$COURIER\"}" $B/orders/$ORDER/courier
+V=$(curl -s -b /tmp/fc.cookies $B/orders/$ORDER | j 'd["data"]["version"]')
+for S in CONFIRMED PREPARING READY OUT_FOR_DELIVERY DELIVERED; do
   V=$(curl -s -b /tmp/fc.cookies "${H[@]}" -d "{\"status\":\"$S\",\"expectedVersion\":$V}" $B/orders/$ORDER/status | j 'd["data"]["version"]'); echo "$S v$V"; done
 curl -s -b /tmp/fc.cookies $B/orders/$ORDER | j 'd["data"]["paymentStatus"], [h["toStatus"]+" por "+h["actorName"] for h in d["data"]["history"]]'
 
 # 8. Clientes da loja
 curl -s -b /tmp/fc.cookies $B/customers | j '[(c["name"], c["phone"], c["ordersCount"]) for c in d["data"]]'
 ```
+
+---
+
+## Como validar a Fase 5 manualmente
+
+**No navegador** (stack no ar, logado como proprietário; use duas janelas — painel e cliente anônimo):
+
+1. **Loja** (nova seção do painel): confira *Situação* e imagens (saíram do Cardápio). Em **Horários**,
+   abra só **daqui a dois dias** (ex.: 18:00–23:00) → **Salvar**: aparece "Fechada agora. Abre … às 18:00".
+   No cliente, `/loja/{slug}` mostra "Fechada agora", o aviso com a próxima abertura e a grade de
+   horários; o carrinho funciona, mas "Fechar pedido" não. Depois use **Copiar para todos os dias**
+   com 00:00–00:00 (24 h) ou **Limpar tudo** para voltar a vender.
+2. **Tema** (mesma página): escolha uma cor principal e um fundo claro, veja a prévia → **Salvar**.
+   Recarregue a loja do cliente: botões e fundo mudam; o painel continua âmbar. Tente um fundo escuro:
+   o botão fica bloqueado e a mensagem explica.
+3. **Cupons**: crie `BEMVINDO10` (10%, máximo R$ 5,00, mínimo R$ 30,00, 1 uso por cliente). No cliente,
+   feche um pedido acima do mínimo e, na **revisão**, aplique o cupom: aparece a linha *Desconto* e o
+   total diminui. Tente `NAOEXISTE` (mensagem ao lado do campo). Confirme o pedido; repita com o
+   **mesmo telefone**: a revisão aceita o cupom, mas ao confirmar ele é retirado com o aviso de limite
+   por cliente (o pedido sai sem desconto se você confirmar de novo).
+4. **Entregas → Entregadores**: cadastre "Carlos" (celular). Opcional: convide um membro com papel
+   **Entregador** (Equipe) e vincule-o no campo *Acesso ao painel*.
+5. **Cozinha** (KDS): com um pedido aceito, ele aparece em *A preparar* em letra grande, com o tempo
+   desde o aceite. **Ligar som** e faça outro pedido no cliente: o pedido entra sozinho (indicador
+   *Ao vivo*) e toca o aviso. **Iniciar preparo → Pronto**; **Imprimir** abre a comanda de 80 mm.
+6. **Pedidos**: o pedido pronto mostra *Sem entregador — atribuir em Entregas*. Em **Entregas →
+   Despacho**, escolha o entregador e **Saiu para entrega**. No cliente, a etapa muda sem recarregar.
+7. Teste o "não entregue": **Não entregue** → motivo → o pedido volta para *Sem entregador/Aguardando
+   saída* com o motivo em vermelho; o cliente vê "A entrega não foi concluída…". Saia de novo → **Entregue**.
+8. Entre como o membro **Entregador** (celular): só a seção **Entregas** aparece, com *Minhas entregas*:
+   endereço, **Abrir no mapa**, **Ligar**/**WhatsApp**, valor a cobrar e troco; **Saí para entrega →
+   Entregue**. Pedidos de outros entregadores não aparecem.
+9. **Clientes** → abra um cliente sem pedido em andamento → **Baixar dados (JSON)**; depois **Anonimizar
+   cliente** → digite `ANONIMIZAR`. O nome vira "Cliente anonimizado", telefone e endereços somem, os
+   pedidos continuam com valores. Com um pedido em andamento, a anonimização é recusada.
+
+**Pela API** (continua os roteiros anteriores: `/tmp/fc.cookies`, `H`, `B`, `P`, `G`, `ADDR`, `j`, `id`):
+
+```bash
+# 1. Horários: fechada agora (dia de daqui a 3 dias) → checkout recusa com a próxima abertura
+D=$(( ($(TZ=America/Sao_Paulo date +%w) + 3) % 7 ))
+curl -s -b /tmp/fc.cookies "${H[@]}" -X PUT -d "{\"intervals\":[{\"dayOfWeek\":$D,\"opensAt\":\"18:00\",\"closesAt\":\"23:00\"}]}" $B/opening-hours | j 'd["data"]["schedule"]'
+curl -s $P/menu | j 'd["data"]["store"]["isAcceptingOrders"], d["data"]["store"]["closedMessage"]'
+curl -s -b /tmp/fc.cookies "${H[@]}" -X PUT -d '{"intervals":[]}' $B/opening-hours | j 'd["data"]["schedule"]["isOpenNow"]'
+
+# 2. Tema: hex validado, contraste calculado; CSS livre → 400
+curl -s -b /tmp/fc.cookies "${H[@]}" -X PUT -d '{"primaryColor":"#1d4ed8","backgroundColor":"#F8FAFC","cornerStyle":"soft"}' $B/theme | j 'd["data"]'
+curl -s -o /dev/null -w "css livre %{http_code}\n" -b /tmp/fc.cookies "${H[@]}" -X PUT -d '{"primaryColor":"red;}body{","backgroundColor":null,"cornerStyle":"rounded"}' $B/theme
+
+# 3. Cupom: o desconto é calculado no servidor; total adulterado continua 409
+curl -s -b /tmp/fc.cookies "${H[@]}" -d '{"code":"bemvindo10","discountType":"PERCENTAGE","discountValue":"10","maxDiscountAmount":"5.00"}' $B/coupons | j 'd["data"]["code"], d["data"]["state"]'
+curl -s "${G[@]}" "${H[@]}" -d "{\"productId\":\"$COMBO\",\"quantity\":2}" $P/cart/items > /dev/null
+curl -s "${G[@]}" "${H[@]}" -d "{\"fulfillmentType\":\"DELIVERY\",\"address\":$ADDR,\"paymentMethod\":\"CASH\",\"couponCode\":\"BEMVINDO10\"}" $P/checkout/preview | j 'd["data"]["subtotal"], d["data"]["discountTotal"], d["data"]["total"], d["data"]["coupon"]'
+curl -s "${G[@]}" "${H[@]}" -d "{\"fulfillmentType\":\"DELIVERY\",\"address\":$ADDR,\"paymentMethod\":\"CASH\",\"couponCode\":\"NAOEXISTE\"}" $P/checkout/preview | j '[i["code"] for i in d["data"]["issues"]]'
+
+# 4. Entrega: sem entregador → 409 COURIER_REQUIRED; atribuído → sai; não entregue exige motivo
+ORDER=$(curl -s -b /tmp/fc.cookies "$B/orders?status=active" | j 'd["data"][0]["id"]')
+for S in CONFIRMED PREPARING READY; do curl -s -o /dev/null -b /tmp/fc.cookies "${H[@]}" -d "{\"status\":\"$S\"}" $B/orders/$ORDER/status; done
+curl -s -b /tmp/fc.cookies "${H[@]}" -X PUT -d '{"courierId":null}' $B/orders/$ORDER/courier > /dev/null
+curl -s -b /tmp/fc.cookies "${H[@]}" -d '{"status":"OUT_FOR_DELIVERY"}' $B/orders/$ORDER/status | j 'd["error"]["code"]'
+curl -s -b /tmp/fc.cookies "${H[@]}" -X PUT -d "{\"courierId\":\"$COURIER\"}" $B/orders/$ORDER/courier | j 'd["data"]["delivery"]["status"], d["data"]["delivery"]["courier"]["name"]'
+curl -s -b /tmp/fc.cookies "${H[@]}" -d '{"status":"OUT_FOR_DELIVERY"}' $B/orders/$ORDER/status | j 'd["data"]["allowedTransitions"]'
+curl -s -b /tmp/fc.cookies "${H[@]}" -d '{"status":"READY","reason":"Cliente não atendeu"}' $B/orders/$ORDER/status | j 'd["data"]["status"], d["data"]["delivery"]["status"], d["data"]["delivery"]["failureReason"]'
+
+# 5. Tempo real: deixe aberto num terminal e mude um pedido em outro (Ctrl+C para sair)
+curl -sN -b /tmp/fc.cookies http://localhost:3000/api/v1/stores/$STORE/events
+
+# 6. LGPD (proprietário): exportar e anonimizar um cliente sem pedido em andamento
+CUST=$(curl -s -b /tmp/fc.cookies $B/customers | j 'd["data"][0]["id"]')
+curl -s -b /tmp/fc.cookies -D - -o /tmp/fc.cliente.json $B/customers/$CUST/export | grep -i content-disposition
+curl -s -b /tmp/fc.cookies "${H[@]}" -d '{"confirmation":"ANONIMIZAR"}' $B/customers/$CUST/anonymize | j 'd'
+```
+
+`$STORE` vem do roteiro da Fase 3 (id da loja usado em `$B`). No passo 6, se o cliente tiver pedido em andamento a
+resposta é `409 CUSTOMER_HAS_ACTIVE_ORDERS`: conclua ou cancele o pedido antes.
 
 ---
 
@@ -477,6 +581,10 @@ Fase 3:
 |---|---|---|
 | `STORAGE_DIR` | `./storage` (no Docker: `/app/storage`, volume `media_data`) | Onde ficam as imagens enviadas (fotos, logo, banner). Fora do git; **inclua no backup** junto com o banco |
 
+Fase 5: nenhuma variável nova. Com `REDIS_URL`, os eventos de tempo real (SSE) passam pelo
+Redis Pub/Sub e chegam a todas as instâncias; sem ele, valem só dentro do processo (suficiente para
+uma instância).
+
 Fase 4: nenhuma variável nova. O `AUTH_SECRET` passa a assinar também a sessão do visitante
 (carrinho) e os links de acompanhamento de pedido: trocá-lo esvazia os carrinhos abertos e
 invalida os links de acompanhamento já enviados (os pedidos continuam no painel).
@@ -496,12 +604,17 @@ O backend valida tudo no boot (`src/config/env.ts`). Use senhas hexadecimais
 | `429 RATE_LIMITED` durante testes manuais | Os limites estão na ARCHITECTURE §14. Com Redis, os contadores sobrevivem a reinícios do backend; para zerar em dev: `docker compose exec redis sh -c 'redis-cli --scan --pattern "fc:rl:*" \| xargs -r redis-cli del'`. |
 | Envio de foto responde `422 INVALID_IMAGE` | O arquivo não é JPEG, PNG ou WebP de verdade (o nome/extensão não importam), está corrompido ou tem menos de 200×200 px. HEIC do iPhone: exporte como JPEG. |
 | Envio de foto responde 500 e o log mostra `EACCES` | O diretório de `STORAGE_DIR` não é gravável pelo usuário do processo. No Docker o volume `media_data` herda o dono `node` da imagem; se ele foi criado antes por outra imagem, ajuste com `docker compose run --rm --user root --entrypoint chown backend -R node:node /app/storage`. |
-| A loja em `/loja/{slug}` responde "não encontrada" | Só lojas **Abertas** ou **Pausadas** de empresas ativas aparecem. Mude a situação na aba **Loja** do painel de cardápio. |
-| "Fechar pedido" fica cinza / revisão diz "A loja não está aceitando pedidos agora" | A loja precisa estar **Aberta** (aba Loja do cardápio) **e** com *Receber pedidos* ligado em **Entrega**. |
+| A loja em `/loja/{slug}` responde "não encontrada" | Só lojas **Abertas** ou **Pausadas** de empresas ativas aparecem. Mude a situação em **Loja** no painel. |
+| "Fechar pedido" fica cinza / revisão diz que a loja não está aceitando pedidos | A loja precisa estar **Aberta** (seção Loja), com *Receber pedidos* ligado em **Regras e zonas** e dentro do horário de funcionamento. |
 | Revisão diz "A loja não entrega neste endereço" | O bairro digitado não está em nenhuma zona **ativa** do modo de cobrança atual (por bairro × por raio), ou a cidade da zona é outra. Confira os avisos no topo da página **Entrega**. |
 | No celular pelo IP da rede (`http://192.168…:3000`), "Usar minha localização" falha | Navegadores só liberam a localização em HTTPS ou `localhost`. Teste a taxa por raio no computador (`localhost`) ou atrás de HTTPS (Fase 7). O resto do checkout funciona pelo IP. |
 | `409 TOTAL_CHANGED` ao confirmar | Preço, taxa ou disponibilidade mudou entre a revisão e o envio. A tela recalcula sozinha; pela API, chame `checkout/preview` de novo e envie o novo `expectedTotal`. |
 | `409 IDEMPOTENCY_KEY_REUSED` | A mesma `Idempotency-Key` foi usada com outro corpo (ou por outro visitante). Gere uma chave nova para cada pedido diferente. |
 | `409 ORDER_VERSION_CONFLICT` no painel | Outra pessoa mudou o pedido antes. O quadro recarrega; repita a ação se ainda fizer sentido. |
+| Painel mostra "Atualizando a cada 10 s" em vez de "Ao vivo" | O fluxo SSE não abriu: sessão expirada (entre de novo), mais de 8 abas abertas com o painel do mesmo usuário, ou um proxy que não repassa `text/event-stream`. A tela continua funcionando por polling e tenta reabrir o fluxo a cada 30 s. Teste com `curl -sN -b cookies …/events` (deve aparecer `event: ready`). |
+| "Atribua um entregador antes de despachar o pedido" (`409 COURIER_REQUIRED`) | Pedidos de entrega só saem com entregador. Cadastre em **Entregas → Entregadores** e escolha no **Despacho**. |
+| Cupom recusado na confirmação, mas aceito na revisão | O limite por cliente é conferido pelo telefone **só na criação do pedido** (a revisão não consulta histórico por telefone), ou o último uso foi para outro pedido. A tela retira o cupom e mostra o novo total. |
+| A loja aparece "Fechada agora" fora do esperado | Os horários valem no fuso da loja (**Loja → Dados → Fuso horário**). Turno que passa da meia-noite (18:00–02:00) é um turno só. Sem horários cadastrados, não há restrição. |
+| Anonimizar responde `409 CUSTOMER_HAS_ACTIVE_ORDERS` | Conclua, cancele ou recuse os pedidos em andamento do cliente antes. |
 | Porta 5432/3000/4000 ocupada | Ajuste `POSTGRES_HOST_PORT`, `FRONTEND_HOST_PORT`, `BACKEND_HOST_PORT` no `.env`. |
 | `AGENTS.md` aparece em `backend/`/`frontend/` | Gerado automaticamente pelo `next dev` 16.5 (orientação para agentes de IA). Pode ser versionado ou desativado com `agentRules: false` no `next.config.ts`. |

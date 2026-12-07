@@ -7,7 +7,10 @@ import { cacheGetJson, cacheSetJson } from "@/shared/cache/cache";
 import { NotFoundError } from "@/shared/errors";
 import { thumbnailUrl } from "@/modules/media/media.service";
 
-import { IN_PERSON_PAYMENT_METHODS } from "@/modules/orders/public-store";
+import { IN_PERSON_PAYMENT_METHODS, isAcceptingOrders, notAcceptingMessage } from "@/modules/orders/public-store";
+import { minutesToTime, storeScheduleNow, type StoreSchedule } from "@/modules/stores/opening-hours";
+import { loadOpeningIntervals } from "@/modules/stores/store-schedule.service";
+import { parseStoredTheme, resolveTheme, type ResolvedStoreTheme } from "@/modules/stores/store-theme";
 
 import { isProductOrderable } from "./availability";
 import { currentMenuCacheKey, MENU_CACHE_TTL_SECONDS, money } from "./catalog-shared";
@@ -91,8 +94,16 @@ export interface PublicStore {
     state: string | null;
   };
   status: "ACTIVE" | "PAUSED";
-  /** Loja ativa e com pedidos liberados pelo estabelecimento (horários entram na Fase 5). */
+  /** Loja ativa, com pedidos liberados pelo estabelecimento e dentro do horário de funcionamento. */
   isAcceptingOrders: boolean;
+  /** Motivo para o cliente quando não aceita pedidos (ex.: "Abre amanhã às 11:00"). */
+  closedMessage: string | null;
+  /** Situação de horário agora, no fuso da loja. */
+  schedule: StoreSchedule;
+  /** Grade semanal para exibir ("seg 11:00–15:00"). */
+  openingHours: Array<{ dayOfWeek: number; opensAt: string; closesAt: string }>;
+  /** Tema validado no servidor (cores #RRGGBB); null = padrão institucional. */
+  theme: ResolvedStoreTheme;
   acceptsDelivery: boolean;
   acceptsPickup: boolean;
   minimumOrderAmount: string;
@@ -125,6 +136,7 @@ const storeSelect = {
   addressCity: true,
   addressState: true,
   status: true,
+  timezone: true,
 } as const;
 
 /** Monta o catálogo público a partir do banco (consultas sequenciais na mesma transação). */
@@ -290,7 +302,8 @@ export async function getPublicMenu(slug: string): Promise<PublicMenuResult> {
   const cacheKey = await currentMenuCacheKey(store.id);
   const cached = cacheKey ? await cacheGetJson<PublicCategory[]>(cacheKey) : null;
 
-  const { settings, categories } = await withTenant(store.tenantId, async (db) => {
+  const { settings, categories, intervals } = await withTenant(store.tenantId, async (db) => {
+    const intervals = await loadOpeningIntervals(db, store.id);
     const settings = await db.storeSettings.findFirst({
       where: { storeId: store.id },
       select: {
@@ -302,14 +315,17 @@ export async function getPublicMenu(slug: string): Promise<PublicMenuResult> {
         deliveryFeeMode: true,
         acceptedPaymentMethods: true,
         pickupInstructions: true,
+        theme: true,
       },
     });
-    return { settings, categories: cached ?? (await buildPublicCatalog(db, store.id)) };
+    return { settings, intervals, categories: cached ?? (await buildPublicCatalog(db, store.id)) };
   });
   if (!settings) throw new NotFoundError("Loja não encontrada.");
   if (cacheKey && !cached) await cacheSetJson(cacheKey, categories, MENU_CACHE_TTL_SECONDS);
 
   const status = store.status as PublicStore["status"];
+  const schedule = storeScheduleNow(intervals, store.timezone);
+  const accepting = isAcceptingOrders(store, settings, schedule);
   const menu: PublicMenu = {
     store: {
       id: store.id,
@@ -329,7 +345,15 @@ export async function getPublicMenu(slug: string): Promise<PublicMenuResult> {
         state: store.addressState,
       },
       status,
-      isAcceptingOrders: status === "ACTIVE" && settings.isOrderingEnabled,
+      isAcceptingOrders: accepting,
+      closedMessage: accepting ? null : notAcceptingMessage(store, settings, schedule),
+      schedule,
+      openingHours: intervals.map((interval) => ({
+        dayOfWeek: interval.dayOfWeek,
+        opensAt: minutesToTime(interval.opensAt),
+        closesAt: minutesToTime(interval.closesAt),
+      })),
+      theme: resolveTheme(parseStoredTheme(settings.theme)),
       acceptsDelivery: settings.acceptsDelivery,
       acceptsPickup: settings.acceptsPickup,
       minimumOrderAmount: money(settings.minimumOrderAmount),

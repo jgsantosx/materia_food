@@ -5,11 +5,14 @@ import { Prisma } from "@/generated/prisma/client";
 import type { OrderStatus } from "@/generated/prisma/enums";
 import { invalidateMenu } from "@/modules/catalog/catalog-shared";
 import { findCartId, priceCart, type CartView, type PricedCart } from "@/modules/carts/carts.service";
+import { evaluateCoupon, COUPON_ISSUES, type CouponRule } from "@/modules/coupons/coupon-rules";
+import { findCouponRule, redeemCoupon } from "@/modules/coupons/coupons.service";
 import { findOrCreateCheckoutCustomer, rememberAddress } from "@/modules/customers/customers.service";
 import { deliveryFeeFor, findDeliveryZone, type ZoneCandidate } from "@/modules/delivery/delivery-fee";
 import { activeZonesFor } from "@/modules/delivery/delivery-zones.service";
 import { findGuestSession, type GuestSession } from "@/modules/guest/guest-session";
 import { createManualPayment } from "@/modules/payments/manual-payments";
+import { loadStoreSchedule } from "@/modules/stores/store-schedule.service";
 import { uuidv7 } from "@/shared/database/ids";
 import { withTenant, type TenantDb } from "@/shared/database/tenant-context";
 import { AppError, BusinessRuleError, ConflictError } from "@/shared/errors";
@@ -19,12 +22,14 @@ import { hashToken, pseudonymize } from "@/shared/security/tokens";
 import { compareMoney } from "@/shared/validators/common";
 
 import type { CheckoutInput, CheckoutPreviewInput } from "./checkout.schemas";
+import { publishOrderEvent } from "./order-events";
 import { buildTrackingView, orderSelect, type TrackingView } from "./orders.dto";
 import {
   findPublicStore,
   IN_PERSON_PAYMENT_METHODS,
   isAcceptingOrders,
   loadOrderSettings,
+  notAcceptingMessage,
   type OrderSettings,
   type PublicStoreRow,
 } from "./public-store";
@@ -90,7 +95,31 @@ interface Quote {
   zone: ZoneCandidate | null;
   distanceKm: number | null;
   estimatedMinutes: number;
+  coupon: { rule: CouponRule; discount: Prisma.Decimal } | null;
   issues: CheckoutIssue[];
+}
+
+/**
+ * Cupom: avaliado sobre os itens válidos do carrinho. O limite por cliente só
+ * é verificado quando o cliente é conhecido (criação do pedido, telefone) —
+ * a revisão não consulta histórico por telefone, para não revelar quem já
+ * comprou na loja; no pedido o resgate trava o cupom e confere de novo.
+ */
+async function evaluateQuoteCoupon(
+  db: TenantDb,
+  storeId: string,
+  code: string,
+  cart: PricedCart,
+  customerUsageCount: (couponId: string) => Promise<number | null>,
+): Promise<{ coupon: Quote["coupon"]; issue: CheckoutIssue | null }> {
+  const rule = await findCouponRule(db, storeId, code);
+  if (!rule) return { coupon: null, issue: { code: COUPON_ISSUES.NOT_FOUND, message: "Cupom não encontrado. Confira o código." } };
+  const lines = cart.lines.flatMap((line) =>
+    line.priced && line.product ? [{ productId: line.productId, categoryId: line.product.categoryId, totalPrice: line.priced.totalPrice }] : [],
+  );
+  const evaluation = evaluateCoupon(rule, { now: new Date(), subtotal: cart.subtotal, lines, customerUsageCount: await customerUsageCount(rule.id) });
+  if (!evaluation.ok) return { coupon: null, issue: { code: evaluation.code, message: evaluation.message } };
+  return { coupon: { rule, discount: evaluation.discount }, issue: null };
 }
 
 /** Calcula tudo e lista os impedimentos (a revisão mostra; o checkout recusa). */
@@ -100,11 +129,13 @@ async function computeQuote(
   settings: OrderSettings,
   cartId: string | null,
   input: CheckoutPreviewInput,
+  customerUsageCount: (couponId: string) => Promise<number | null> = () => Promise.resolve(null),
 ): Promise<Quote> {
   const issues: CheckoutIssue[] = [];
   const cart = await priceCart(db, store.id, cartId);
-  if (!isAcceptingOrders(store, settings)) {
-    issues.push({ code: CHECKOUT_ISSUES.STORE_CLOSED, message: "A loja não está aceitando pedidos agora." });
+  const schedule = await loadStoreSchedule(db, store.id, store.timezone);
+  if (!isAcceptingOrders(store, settings, schedule)) {
+    issues.push({ code: CHECKOUT_ISSUES.STORE_CLOSED, message: notAcceptingMessage(store, settings, schedule) });
   }
   if (cart.lines.length === 0) issues.push({ code: CHECKOUT_ISSUES.CART_EMPTY, message: "Seu carrinho está vazio." });
   else if (!cart.isValid) issues.push({ code: CHECKOUT_ISSUES.CART_INVALID, message: "Revise os itens do carrinho: alguns estão indisponíveis ou mudaram." });
@@ -143,7 +174,13 @@ async function computeQuote(
 
   const subtotal = cart.subtotal;
   const deliveryFee = zone ? deliveryFeeFor(zone, subtotal) : ZERO;
-  const discountTotal = ZERO; // cupons: Fase 5
+  let coupon: Quote["coupon"] = null;
+  if (input.couponCode && cart.lines.length > 0) {
+    const result = await evaluateQuoteCoupon(db, store.id, input.couponCode, cart, customerUsageCount);
+    coupon = result.coupon;
+    if (result.issue) issues.push(result.issue);
+  }
+  const discountTotal = coupon?.discount ?? ZERO;
   const total = subtotal.minus(discountTotal).plus(deliveryFee);
 
   const minimumOrderAmount = Prisma.Decimal.max(settings.minimumOrderAmount, zone?.minimumOrderAmount ?? ZERO);
@@ -165,7 +202,7 @@ async function computeQuote(
   }
 
   const estimatedMinutes = settings.defaultPreparationMinutes + (zone?.estimatedMaxMinutes ?? 0);
-  return { cart, subtotal, discountTotal, deliveryFee, total, minimumOrderAmount, zone, distanceKm, estimatedMinutes, issues };
+  return { cart, subtotal, discountTotal, deliveryFee, total, minimumOrderAmount, zone, distanceKm, estimatedMinutes, coupon, issues };
 }
 
 function previewView(quote: Quote, fulfillmentType: CheckoutPreviewInput["fulfillmentType"]) {
@@ -181,6 +218,7 @@ function previewView(quote: Quote, fulfillmentType: CheckoutPreviewInput["fulfil
     deliveryZone: quote.zone
       ? { name: quote.zone.name, estimatedMinMinutes: quote.zone.estimatedMinMinutes, estimatedMaxMinutes: quote.zone.estimatedMaxMinutes }
       : null,
+    coupon: quote.coupon ? { code: quote.coupon.rule.code, discount: quote.coupon.discount.toFixed(2) } : null,
     canPlaceOrder: quote.issues.length === 0,
     issues: quote.issues,
   };
@@ -308,18 +346,20 @@ export async function placeOrder(
 
   const outcome = await withTenant(
     store.tenantId,
-    async (db): Promise<{ orderId: string; replayed: boolean; stockChanged: boolean }> => {
+    async (db): Promise<{ orderId: string; replayed: boolean; stockChanged: boolean; version: number }> => {
       const early = await findReplay(db, store.id, session, idempotencyKey, requestHash);
-      if (early) return { orderId: early.orderId, replayed: true, stockChanged: false };
+      if (early) return { orderId: early.orderId, replayed: true, stockChanged: false, version: 0 };
 
       const cartId = await findCartId(db, store.id, session.id);
       if (cartId) await db.$queryRaw`SELECT id FROM carts WHERE id = ${cartId}::uuid FOR UPDATE`;
       // Depois de esperar a trava: um envio concorrente com a mesma chave já pode ter criado o pedido.
       const late = await findReplay(db, store.id, session, idempotencyKey, requestHash);
-      if (late) return { orderId: late.orderId, replayed: true, stockChanged: false };
+      if (late) return { orderId: late.orderId, replayed: true, stockChanged: false, version: 0 };
 
       const settings = await loadOrderSettings(db, store.id);
-      const quote = await computeQuote(db, store, settings, cartId, input);
+      const usageByPhone = async (couponId: string) =>
+        db.couponUsage.count({ where: { storeId: store.id, couponId, customer: { is: { tenantId: store.tenantId, phone: input.customer.phone } } } });
+      const quote = await computeQuote(db, store, settings, cartId, input, usageByPhone);
       if (quote.issues.length > 0 || !cartId) throw quoteFailure(quote);
       if (compareMoney(quote.total.toFixed(2), input.expectedTotal) !== 0) {
         throw new AppError(409, TOTAL_CHANGED, "O total do pedido mudou. Confira os novos valores antes de confirmar.", {
@@ -352,6 +392,8 @@ export async function placeOrder(
           changeFor: input.changeFor ?? null,
           subtotal: quote.subtotal,
           discountTotal: quote.discountTotal,
+          couponId: quote.coupon?.rule.id ?? null,
+          couponCode: quote.coupon?.rule.code ?? null,
           deliveryFee: quote.deliveryFee,
           total: quote.total,
           idempotencyKey,
@@ -396,6 +438,9 @@ export async function placeOrder(
           });
         }
       }
+      if (quote.coupon) {
+        await redeemCoupon(db, scope, { rule: quote.coupon.rule, orderId, customerId, discount: quote.coupon.discount });
+      }
       await db.orderItem.createMany({ data: items });
       if (options.length) await db.orderItemOption.createMany({ data: options });
 
@@ -433,7 +478,7 @@ export async function placeOrder(
       });
       await createManualPayment(db, { id: orderId, ...scope, paymentMethod: input.paymentMethod, total: quote.total });
       await db.cart.deleteMany({ where: { storeId: store.id, id: cartId } });
-      return { orderId, replayed: false, stockChanged };
+      return { orderId, replayed: false, stockChanged, version: 0 };
     },
     { timeoutMs: 15_000 },
   );
@@ -441,6 +486,13 @@ export async function placeOrder(
   if (outcome.stockChanged) await invalidateMenu(store.id);
   const order = await readTracking(store, outcome.orderId);
   if (!order) throw new ConflictError("Pedido não encontrado após a criação.");
+  if (!outcome.replayed) {
+    await publishOrderEvent({
+      type: "order.created",
+      order: { id: outcome.orderId, storeId: store.id, number: order.number, status: order.status, version: outcome.version },
+      courierUserIds: [],
+    });
+  }
   return { result: { order, trackingToken: trackingTokenFor(outcome.orderId), replayed: outcome.replayed }, cookie: guest.cookie };
 }
 

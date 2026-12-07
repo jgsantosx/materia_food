@@ -3,7 +3,7 @@ import "server-only";
 import { notFound, redirect } from "next/navigation";
 
 import { fetchAsUser, fetchMe } from "@/lib/api/session";
-import type { StoreDetails } from "@/lib/api/types";
+import type { Product, StoreDetails } from "@/lib/api/types";
 
 /**
  * Vínculo do usuário logado com a loja, para decidir o que RENDERIZAR.
@@ -26,4 +26,20 @@ export async function loadStoreMembership(storeId: string, section: string, perm
 export async function loadStoreTimezone(storeId: string): Promise<string> {
   const result = await fetchAsUser<StoreDetails>(`/api/v1/stores/${storeId}`);
   return result.ok ? result.data.timezone : "America/Sao_Paulo";
+}
+
+const PAGE_SIZE = 100;
+const MAX_PAGES = 50; // = limite de 5.000 produtos por loja
+
+/** Todos os produtos da loja (a API pagina em até 100 por página). */
+export async function loadAllProducts(storeId: string) {
+  const products: Product[] = [];
+  for (let page = 1; page <= MAX_PAGES; page += 1) {
+    const result = await fetchAsUser<Product[]>(`/api/v1/stores/${storeId}/products?pageSize=${PAGE_SIZE}&page=${page}`);
+    if (!result.ok) return result;
+    products.push(...result.data);
+    const totalPages = Number(result.meta?.totalPages ?? 1);
+    if (page >= totalPages) break;
+  }
+  return { ok: true as const, data: products };
 }

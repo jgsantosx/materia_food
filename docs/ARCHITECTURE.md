@@ -65,6 +65,12 @@
 | D26 | **Zonas de entrega antecipadas** (Fase 4) | Taxa fixa até a Fase 5 | **Zonas por bairro e por raio já na Fase 4**, porque o checkout precisa calcular a taxa e recusar endereço fora da área. Entregadores, atribuição e status da entrega continuam na Fase 5. Bairros são comparados normalizados (sem acento, minúsculas) e guardados como o lojista digitou. Raio: haversine até as coordenadas da loja, vale a **menor** faixa que cobre o endereço; sem geocodificação, o modo por raio pede a localização do aparelho. |
 | D27 | **Pagamento presencial** (Fase 4) | Só o status no pedido | **Registro em `payments` desde já** (provedor `MANUAL`, chave idempotente `order:{id}`), com cada mudança gravada em `payment_events`: criado `PENDING` com o pedido, `APPROVED` quando o pedido é concluído (a equipe recebeu na entrega/retirada) e `CANCELED` se o pedido for cancelado/recusado. A Fase 6 acrescenta os gateways online na mesma estrutura. Pedido com total zero não gera pagamento. |
 | D28 | **Atualização das telas** (Fase 4) | WebSocket/SSE já na Fase 4 | **Polling** (painel a cada 10 s, acompanhamento do cliente a cada 15 s, só com a aba visível). É suficiente para o volume de uma loja e não exige infraestrutura nova; o SSE da Fase 5 (D13) substitui o polling no KDS e no quadro de pedidos. |
+| D29 | **Tempo real** (Fase 5, concretiza D13) | WebSocket; evento com o pedido completo | **SSE em `GET /api/v1/stores/{id}/events` com eventos só de aviso** (`order.created`/`order.updated`: id, número, status, versão, horário). A tela relê pela API normal, então permissões e mascaramento de dados continuam num único lugar e nenhum dado de cliente trafega no canal. Publicação **depois do commit** (um rollback nunca anuncia nada). Barramento: `EventEmitter` local ou, com `REDIS_URL`, `PUBLISH` + uma única conexão `PSUBSCRIBE fc:events:store:*` por instância. O papel `DELIVERY` só recebe eventos dos pedidos atribuídos a ele. Limites: 8 conexões por usuário, 120 conexões a cada 15 min, heartbeat de 25 s, conexão encerrada após 15 min (o navegador reconecta sozinho). O cliente mantém uma releitura de segurança a cada 60 s e volta ao polling de 10 s se o fluxo cair. |
+| D30 | **Cupons** (Fase 5) | Validar no frontend; contar usos com `count(*)` | **Regra pura (`coupon-rules.ts`) usada pela revisão e pelo pedido; uso registrado com `UPDATE coupons SET usage_count = usage_count + 1 WHERE … AND (usage_limit IS NULL OR usage_count < usage_limit)`** na transação do pedido: dois pedidos disputando o último uso nunca passam juntos (testado). O limite por cliente é conferido **só na criação do pedido**, pelo telefone: a revisão não consulta histórico por telefone, para não virar um oráculo de "este número já comprou aqui". Cancelamento/recusa devolve o uso. Cupom já usado não é apagado: é arquivado (o código fica reservado e os pedidos mantêm `coupon_code`). |
+| D31 | **Entregadores e despacho** (Fase 5) | Entregador = usuário obrigatório; atribuição livre | **Entregador é da empresa** (vale para todas as lojas), com nome e telefone; **opcionalmente vinculado** a um membro de papel Entregador, que passa a ver no painel só as entregas dele. Atribuir é possível até o pedido sair; `READY → OUT_FOR_DELIVERY` exige entregador (`409 COURIER_REQUIRED`, conferido **depois** da permissão: quem não pode despachar recebe 403). Nova transição `OUT_FOR_DELIVERY → READY` ("não entregue", motivo obrigatório): a entrega fica `FAILED` com o motivo e o pedido pode ser reatribuído. Entregador com entrega em andamento não pode ser removido (`409 COURIER_BUSY`). |
+| D32 | **Horários de funcionamento** (Fase 5) | Abrir/fechar manualmente; horários no fuso UTC | **Grade semanal em minutos no fuso da loja** (`stores.timezone`), até 3 turnos por dia; fechar antes de abrir = turno que vira a madrugada; sem horários = sem restrição. O backend calcula "aberta agora", o horário de fechamento e a próxima abertura (`schedule`), recusa sobreposição (inclusive sábado→domingo) e usa a mesma regra no checkout (`STORE_CLOSED` com a mensagem "Abre amanhã às 18:00"). O botão de pausa continua existindo e prevalece. |
+| D33 | **Tema da loja** (Fase 5) | Tema livre com 7 tokens; CSS customizado | **Só cor principal, cor de fundo e estilo de cantos**, em `#RRGGBB`. A cor do texto sobre a cor principal e o tom de hover são **calculados** (grafite, branco ou preto, o que passar de 4,5:1). Fundo escuro é recusado porque o texto da loja é grafite. Menos liberdade, mas nenhuma loja consegue publicar um cardápio ilegível nem injetar CSS. Aplicado por variáveis `--store-*` só no wrapper `[data-scope="storefront"]`. |
+| D34 | **LGPD: direitos do titular** (Fase 5) | Apagar o cliente e os pedidos | **Exportação em JSON e anonimização irreversível, só para o proprietário** (`customers.manage`). Anonimizar troca nome por "Cliente anonimizado", remove telefone, e-mail, vínculo de conta, endereços salvos, carrinhos, observações e o endereço exato das entregas; **mantém** valores, itens, datas e bairro/cidade (obrigação fiscal e relatórios). Exige digitar `ANONIMIZAR`, é recusada com pedido em andamento e fica na auditoria sem dados pessoais. |
 
 ### Versões fixadas (dez/2026)
 
@@ -352,14 +358,15 @@ Regras de vínculo:
 | `PLACED → CONFIRMED` | `orders.accept` | |
 | `PLACED → REJECTED` | `orders.accept` | motivo obrigatório |
 | `CONFIRMED → PREPARING → READY` | `orders.prepare` | |
-| `READY → OUT_FOR_DELIVERY` | `orders.dispatch` | só `DELIVERY`; a partir da Fase 5, exige entregador atribuído |
+| `READY → OUT_FOR_DELIVERY` | `orders.dispatch` | só `DELIVERY`; exige entregador atribuído (`409 COURIER_REQUIRED`); entrega → `PICKED_UP` |
 | `READY → DELIVERED` | `orders.dispatch` | só `PICKUP` (retirado no balcão) |
-| `OUT_FOR_DELIVERY → DELIVERED` | `orders.dispatch` | |
+| `OUT_FOR_DELIVERY → DELIVERED` | `orders.dispatch` | entrega → `DELIVERED` |
+| `OUT_FOR_DELIVERY → READY` | `orders.dispatch` | "não entregue" (Fase 5): motivo obrigatório; entrega → `FAILED` com o motivo; pode ser reatribuída e sair de novo |
 | `* → CANCELED` | cliente (só `PENDING_PAYMENT`/`PLACED`), staff `orders.cancel` | motivo obrigatório para staff; devolve o estoque baixado; estorno automático se pago online (Fase 6); libera uso de cupom (Fase 5) |
 
-Toda transição: (1) valida a tabela acima (`409 INVALID_STATUS_TRANSITION`); (2) `UPDATE ... WHERE id = ? AND status = ? AND version = ?`, com a versão que a tela mostrava quando enviada (`409 ORDER_VERSION_CONFLICT`); (3) grava `order_status_history` (de, para, ator, usuário, motivo) na **mesma transação**, junto com os carimbos de tempo, o status da entrega e os registros de pagamento; (4) a partir da Fase 5, publica o evento `order.status_changed` após o commit (KDS/SSE). Com auto-aceite, o histórico registra `PLACED` (cliente) e, em seguida, `CONFIRMED` (sistema, "Aceite automático").
+Toda transição: (1) valida a tabela acima (`409 INVALID_STATUS_TRANSITION`); (2) `UPDATE ... WHERE id = ? AND status = ? AND version = ?`, com a versão que a tela mostrava quando enviada (`409 ORDER_VERSION_CONFLICT`); (3) grava `order_status_history` (de, para, ator, usuário, motivo) na **mesma transação**, junto com os carimbos de tempo, o status da entrega e os registros de pagamento; (4) publica o evento `order.updated` (ou `order.created`, no checkout) **após o commit** (D29). Com auto-aceite, o histórico registra `PLACED` (cliente) e, em seguida, `CONFIRMED` (sistema, "Aceite automático").
 
-O papel `DELIVERY` só vê os pedidos atribuídos a ele (até a Fase 5, nenhum). Telefone e endereço completo do cliente aparecem só para quem tem `customers.read` ou `orders.dispatch`; a cozinha vê nome, bairro e itens.
+O papel `DELIVERY` só vê os pedidos atribuídos a ele (lista, detalhe, transições e eventos SSE). Telefone e endereço completo do cliente aparecem só para quem tem `customers.read` ou `orders.dispatch`; a cozinha vê nome, bairro e itens.
 
 ---
 
@@ -373,7 +380,7 @@ O papel `DELIVERY` só vê os pedidos atribuídos a ele (até a Fase 5, nenhum).
 6. Taxa de entrega pela zona (bairro ou raio), com frete grátis acima de `free_delivery_from`.
 7. `total = subtotal − desconto + taxa` (também garantido por CHECK no banco).
 
-Valores enviados pelo cliente são ignorados. O frontend envia ao carrinho apenas `productId`, `quantity`, `options[{optionId, quantity}]` e `notes`; no checkout, cliente, modalidade, endereço, forma de pagamento (cupom na Fase 5) e o `expectedTotal` que ele viu na revisão, usado só para detectar mudança (`409 TOTAL_CHANGED`), nunca como valor. O mesmo cálculo serve a revisão (`POST /checkout/preview`) e a criação do pedido, e o estoque é baixado na transação do pedido com `UPDATE … WHERE stock_quantity >= qtd` (duas compras do último item não passam juntas). Na Fase 4 o desconto é sempre zero.
+Valores enviados pelo cliente são ignorados. O frontend envia ao carrinho apenas `productId`, `quantity`, `options[{optionId, quantity}]` e `notes`; no checkout, cliente, modalidade, endereço, forma de pagamento, código do cupom e o `expectedTotal` que ele viu na revisão, usado só para detectar mudança (`409 TOTAL_CHANGED`), nunca como valor. O mesmo cálculo serve a revisão (`POST /checkout/preview`) e a criação do pedido, e o estoque é baixado na transação do pedido com `UPDATE … WHERE stock_quantity >= qtd` (duas compras do último item não passam juntas). O mesmo vale para o último uso de um cupom (D30). Ordem de avaliação do cupom: ativo → vigência → limite total → limite por cliente (só no pedido) → valor mínimo (subtotal dos itens, sem entrega) → itens elegíveis → desconto maior que zero; cada falha tem um código (`COUPON_EXPIRED`, `COUPON_MINIMUM_NOT_MET`…) e mensagem em português.
 
 ---
 
@@ -395,6 +402,8 @@ Valores enviados pelo cliente são ignorados. O frontend envia ao carrinho apena
 - Retirada: sem `deliveries`; instruções em `store_settings.pickup_instructions`.
 - Pedido mínimo efetivo = o maior entre o da loja e o da zona. Frete grátis quando o subtotal atinge `free_delivery_from`. Previsão = preparo da loja + tempo máximo da zona.
 - As configurações avisam (`warnings`) quando a entrega está ligada sem zona ativa do modo escolhido, ou no modo por distância sem coordenadas da loja.
+- **Entregadores (Fase 5, D31):** cadastro por empresa (até 200), com vínculo opcional a um membro de papel Entregador (`GET /couriers/candidates` lista quem pode ser vinculado). `PUT /stores/{id}/orders/{orderId}/courier` atribui, troca ou remove (`courierId: null`) enquanto o pedido está entre Recebido e Pronto e a entrega está pendente, atribuída ou falhou. Status da entrega: `PENDING → ASSIGNED → PICKED_UP → DELIVERED`, ou `FAILED` (não entregue) → reatribuível.
+- **Telas:** despacho (pedidos de entrega por situação, atribuição, saída, entregue, não entregue com motivo) e "Minhas entregas" no celular do entregador (endereço, link para o mapa, ligar/WhatsApp, valor a cobrar e troco).
 
 ---
 
@@ -452,7 +461,10 @@ Valores enviados pelo cliente são ignorados. O frontend envia ao carrinho apena
 - **Cabeçalhos:** `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, CSP restritiva nas respostas da API, HSTS em produção.
 - **Logs:** JSON estruturado, redação automática (`password`, `token`, `authorization`, `cookie`, `secret`, `cpf`, `card`...), sem corpo de requisição. Telefone e endereço não são logados.
 - **Segredos:** só em variáveis de ambiente, validadas no boot (o processo não sobe com configuração inválida).
-- **LGPD:** minimização (o checkout pede só nome, telefone e endereço; os dados lembrados para o próximo pedido ficam **só no aparelho**, por escolha do cliente), `customers.anonymized_at` com rotina de anonimização (nome/telefone/e-mail substituídos; pedidos mantidos para fins fiscais), exportação de dados do titular, `audit_logs` para operações sensíveis, retenção configurável (sessões e eventos de webhook expirados são removidos por job).
+- **Tempo real (Fase 5):** o SSE exige sessão e `orders.read` na loja; os eventos não carregam dados de cliente (D29). Conexões: 8 abertas por usuário, 120 a cada 15 min.
+- **Cupons:** códigos normalizados (maiúsculas, `[A-Z0-9_-]`, 3–40); cupom de outra loja responde como inexistente; a revisão não revela uso por telefone (D30).
+- **Tema:** só `#RRGGBB` validado no backend e de novo no frontend antes de virar variável CSS (D33).
+- **LGPD:** minimização (o checkout pede só nome, telefone e endereço; os dados lembrados para o próximo pedido ficam **só no aparelho**, por escolha do cliente), exportação dos dados do titular em JSON (`GET /customers/{id}/export`) e anonimização irreversível (`POST /customers/{id}/anonymize`), só para o proprietário (D34), `audit_logs` para operações sensíveis, retenção configurável (sessões e eventos de webhook expirados são removidos por job).
 
 ---
 
@@ -478,11 +490,13 @@ Valores enviados pelo cliente são ignorados. O frontend envia ao carrinho apena
 
 > Texto âmbar sobre creme não passa no contraste AA; o âmbar é cor de **superfície**, não de texto.
 
-**Tema por loja:** a loja define `primary`, `primaryForeground`, `accent`, `background`, `surface`, `foreground` e `radius` (`store_settings.theme`, validado por Zod). O frontend injeta essas variáveis CSS **só no wrapper da loja virtual** (`[data-scope="storefront"]`); os painéis usam sempre a identidade institucional. O tema é validado no backend (formato e contraste mínimo do par primary/primaryForeground).
+**Tema por loja (Fase 5, D33):** a loja escolhe cor principal, cor de fundo e cantos (arredondados, suaves ou retos) em `store_settings.theme`. O backend devolve o tema resolvido (cor de hover e cor do texto sobre a principal calculadas para contraste ≥ 4,5:1) e recusa fundo escuro. O frontend injeta `--store-*` **só no wrapper da loja virtual** (`[data-scope="storefront"]`: cardápio, checkout e acompanhamento); os painéis usam sempre a identidade institucional. O editor mostra uma prévia com o mesmo cálculo.
 
 **Imagens no frontend:** o backend já entrega WebP em dois tamanhos, então a loja usa `<img srcset>` (miniatura 480w / grande 1280w, `loading="lazy"`, `fetchpriority="high"` só na primeira dobra) em vez do otimizador do Next, que processaria tudo de novo.
 
-**Experiências:** (1) loja virtual mobile-first; (2) painel do estabelecimento; (3) painel SaaS; (4) KDS operacional (tela cheia, fonte grande, alto contraste).
+**Experiências:** (1) loja virtual mobile-first; (2) painel do estabelecimento; (3) painel SaaS; (4) KDS operacional (`/painel/lojas/{id}/cozinha`: tela cheia, fonte grande, tempo desde o aceite, aviso sonoro opcional, comanda de 80 mm pela impressão do navegador); (5) tela do entregador no celular.
+
+**Seções do painel por papel:** cada papel vê as seções do seu trabalho (`storeSections`): atendimento → Pedidos; cozinha → Cozinha; entregador → Entregas ("Minhas entregas"); gerente/proprietário → todas, inclusive Cupons e Loja (dados, situação, imagens, horários e tema).
 
 **Diretrizes visuais da loja (das referências):** busca no topo; categorias em *chips* horizontais roláveis; cards com foto grande, nome, preço (promocional com riscado) e botão "+" de toque grande; banner/promoção em destaque; barra inferior fixa com o carrinho sempre visível (quantidade + total); detalhe do produto com foto em destaque, grupos de adicionais e CTA "Adicionar" fixo; no desktop, carrinho em gaveta lateral. Checkout em 4 passos (identificação → entrega/retirada → pagamento → revisão). Nada de identidade fixa de hamburgueria: segmento, textos e cores vêm da loja.
 
@@ -529,6 +543,15 @@ Fatos verificados na implementação que influenciam as próximas fases:
 - **Frontend sem cálculo.** A loja mostra uma prévia do preço no detalhe do produto (centavos inteiros, sem float), mas carrinho, revisão e pedido exibem só valores devolvidos pela API. A `Idempotency-Key` é gerada no navegador e reaproveitada enquanto o corpo do pedido não muda (duplo clique ou nova tentativa após falha de rede não duplicam o pedido).
 - **Horários no fuso da loja.** As páginas do painel renderizadas no servidor rodam no fuso do container (UTC); por isso todo horário do painel é formatado com `stores.timezone`. A página de acompanhamento do cliente usa o fuso do aparelho.
 - **Dados do cliente no aparelho.** Nome, telefone e endereço podem ser lembrados no `localStorage` (caixa "Lembrar meus dados", marcada por padrão e desmarcável), e os últimos 5 links de acompanhamento também. Nada disso é buscado no servidor.
+
+## 17.4 Notas de implementação (Fase 5)
+
+- **SSE atrás do rewrite do frontend.** O fluxo passa pelo `src/proxy.ts` (`NextResponse.rewrite`) como qualquer `/api/*`; a rota responde com `Cache-Control: no-cache, no-transform` e `X-Accel-Buffering: no` para nenhum proxy acumular o fluxo. Se um proxy cortar o SSE, a tela cai para o polling de 10 s e tenta reabrir a cada 30 s.
+- **Ordem das checagens numa transição:** a transição existe? → o membro tem a permissão? → regras que dependem do estado (entregador atribuído). Assim a mensagem de regra de negócio nunca vaza para quem não pode agir.
+- **Consultas sequenciais na transação** (nota da Fase 2) valem também para os cupons: a conferência de produtos e categorias do escopo é feita uma após a outra.
+- **Fuso da loja no painel:** "finalizados hoje" e as datas de vigência dos cupons usam `stores.timezone`, com conversão feita por `Intl` (inclusive virada de horário de verão), sem biblioteca de datas.
+- **Comanda:** página própria (`/cozinha/comanda/{id}`) com `@page { size: 80mm auto }`; mostra o que a API devolve para quem está logado (para a cozinha, sem telefone nem endereço completo).
+- **Rotina de limpeza de imagens órfãs e jobs** (nota da Fase 3) continuam pendentes: não eram necessárias para o fluxo de operação e ficam para a Fase 7, com a infraestrutura de jobs.
 
 ---
 

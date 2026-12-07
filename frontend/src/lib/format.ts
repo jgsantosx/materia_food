@@ -72,3 +72,61 @@ export function formatTime(iso: string, timeZone?: string): string {
 export function formatDateTime(iso: string, timeZone?: string): string {
   return new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", timeZone }).format(new Date(iso));
 }
+
+export const DELIVERY_STATUS_LABELS: Record<string, string> = {
+  PENDING: "Aguardando entregador",
+  ASSIGNED: "Entregador definido",
+  PICKED_UP: "Em rota",
+  DELIVERED: "Entregue",
+  FAILED: "Não entregue",
+  CANCELED: "Cancelada",
+};
+
+/** Partes de data/hora de um instante no fuso informado (sem bibliotecas). */
+function zonedParts(date: Date, timeZone: string) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  }).formatToParts(date);
+  const get = (type: string) => Number(parts.find((part) => part.type === type)?.value ?? 0);
+  return { year: get("year"), month: get("month"), day: get("day"), hour: get("hour") % 24, minute: get("minute"), second: get("second") };
+}
+
+/** Diferença (ms) entre o relógio do fuso e UTC naquele instante. */
+function offsetMs(date: Date, timeZone: string): number {
+  const p = zonedParts(date, timeZone);
+  return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(date.getTime() / 1000) * 1000;
+}
+
+/** "2026-12-07T18:30" no fuso da loja → ISO com offset para a API. */
+export function zonedInputToIso(value: string, timeZone: string): string | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value);
+  if (!match) return null;
+  const [, y, m, d, h, min] = match.map(Number) as [number, number, number, number, number, number];
+  const guess = Date.UTC(y, m - 1, d, h, min);
+  // Duas passadas acertam a virada de horário de verão.
+  let instant = guess - offsetMs(new Date(guess), timeZone);
+  instant = guess - offsetMs(new Date(instant), timeZone);
+  return new Date(instant).toISOString();
+}
+
+/** ISO → valor de <input type="datetime-local"> no fuso da loja. */
+export function isoToZonedInput(iso: string | null, timeZone: string): string {
+  if (!iso) return "";
+  const p = zonedParts(new Date(iso), timeZone);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${p.year}-${pad(p.month)}-${pad(p.day)}T${pad(p.hour)}:${pad(p.minute)}`;
+}
+
+/** Início do dia de hoje no fuso da loja (filtro "finalizados hoje"). */
+export function startOfTodayIso(timeZone: string): string {
+  const p = zonedParts(new Date(), timeZone);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return zonedInputToIso(`${p.year}-${pad(p.month)}-${pad(p.day)}T00:00`, timeZone) ?? new Date().toISOString();
+}

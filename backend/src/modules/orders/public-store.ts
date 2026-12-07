@@ -1,5 +1,6 @@
 import type { DeliveryFeeMode, PaymentMethod, StoreStatus } from "@/generated/prisma/enums";
 import type { Prisma } from "@/generated/prisma/client";
+import { closedMessage, type StoreSchedule } from "@/modules/stores/opening-hours";
 import { getPrisma } from "@/shared/database/prisma";
 import type { TenantDb } from "@/shared/database/tenant-context";
 import { NotFoundError } from "@/shared/errors";
@@ -16,6 +17,7 @@ export interface PublicStoreRow {
   slug: string;
   name: string;
   status: StoreStatus;
+  timezone: string;
   phone: string | null;
   whatsappNumber: string | null;
   addressStreet: string | null;
@@ -37,6 +39,7 @@ export async function findPublicStore(slug: string): Promise<PublicStoreRow> {
       slug: true,
       name: true,
       status: true,
+      timezone: true,
       phone: true,
       whatsappNumber: true,
       addressStreet: true,
@@ -88,7 +91,24 @@ export async function loadOrderSettings(db: TenantDb, storeId: string): Promise<
   return settings;
 }
 
-/** Loja aceitando pedidos agora (horários de funcionamento entram na Fase 5). */
-export function isAcceptingOrders(store: Pick<PublicStoreRow, "status">, settings: Pick<OrderSettings, "isOrderingEnabled">): boolean {
-  return store.status === "ACTIVE" && settings.isOrderingEnabled;
+/**
+ * Loja aceitando pedidos agora: ativa, com pedidos liberados pelo lojista e
+ * dentro do horário de funcionamento (sem horários cadastrados = sem restrição).
+ */
+export function isAcceptingOrders(
+  store: Pick<PublicStoreRow, "status">,
+  settings: Pick<OrderSettings, "isOrderingEnabled">,
+  schedule: Pick<StoreSchedule, "isOpenNow">,
+): boolean {
+  return store.status === "ACTIVE" && settings.isOrderingEnabled && schedule.isOpenNow;
+}
+
+/** Por que a loja não aceita pedidos agora (mensagem para o cliente). */
+export function notAcceptingMessage(
+  store: Pick<PublicStoreRow, "status">,
+  settings: Pick<OrderSettings, "isOrderingEnabled">,
+  schedule: StoreSchedule,
+): string {
+  if (store.status === "ACTIVE" && settings.isOrderingEnabled && !schedule.isOpenNow) return closedMessage(schedule);
+  return "A loja não está aceitando pedidos agora.";
 }

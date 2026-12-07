@@ -187,4 +187,16 @@ export const staffOrderRoutes: RouteDoc[] = [
       409: { description: "INVALID_STATUS_TRANSITION ou ORDER_VERSION_CONFLICT." },
     },
   },
+  {
+    method: "get",
+    path: "/api/v1/stores/{storeId}/events",
+    operationId: "streamStoreEvents",
+    summary: "Eventos da loja em tempo real (SSE)",
+    description:
+      "Permissão `orders.read`. `text/event-stream` com `order.created` e `order.updated` (`orderId`, `number`, `status`, `version` — sem dados do cliente); a tela busca o pedido pela API. O papel Entregador recebe só os pedidos atribuídos a ele. Keep-alive a cada 25 s; a conexão fecha após 15 min e o navegador reconecta (a sessão é conferida de novo). Até 8 conexões por usuário (429).",
+    tags: staffTags,
+    security: "session",
+    request: { params: storeParamsSchema },
+    responses: { 200: { description: "Fluxo SSE." }, ...authenticatedErrors, ...errors.notFound, ...errors.rateLimited },
+  },
 ];

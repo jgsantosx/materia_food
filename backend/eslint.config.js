@@ -26,6 +26,22 @@ export default defineConfig(
     },
   },
   {
+    // Testes inspecionam respostas JSON livres; a forma é verificada pelos expect().
+    files: ["tests/**/*.ts"],
+    rules: {
+      "@typescript-eslint/no-unsafe-assignment": "off",
+      "@typescript-eslint/no-unsafe-member-access": "off",
+      "@typescript-eslint/no-unsafe-call": "off",
+      "@typescript-eslint/no-unsafe-argument": "off",
+      "@typescript-eslint/no-unsafe-return": "off",
+    },
+  },
+  {
+    // Comandos de terminal (seed, criação de administrador) falam com o operador via console.
+    files: ["prisma/seed.ts", "scripts/**/*.ts"],
+    rules: { "no-console": "off" },
+  },
+  {
     files: ["**/*.js"],
     extends: [tseslint.configs.disableTypeChecked],
   },

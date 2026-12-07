@@ -26,6 +26,8 @@ export interface RouteDoc {
   summary: string;
   description?: string;
   tags: string[];
+  /** "session": exige o cookie de sessão (documentado como securityScheme). */
+  security?: "session";
   request?: {
     params?: ZodObjectSchema;
     query?: ZodObjectSchema;
@@ -40,6 +42,8 @@ export interface OpenApiInfo {
   version: string;
   description?: string;
   serverUrl: string;
+  /** Nome do cookie de sessão (fc_session em http, __Host-fc_session em https). */
+  sessionCookieName?: string;
   tags?: Array<{ name: string; description: string }>;
 }
 
@@ -122,6 +126,7 @@ export function buildOpenApiDocument(info: OpenApiInfo, routes: readonly RouteDo
       summary: route.summary,
       ...(route.description ? { description: route.description } : {}),
       tags: route.tags,
+      ...(route.security === "session" ? { security: [{ sessionCookie: [] }] } : {}),
       ...(parameters.length ? { parameters } : {}),
       ...(route.request?.body
         ? {
@@ -158,6 +163,15 @@ export function buildOpenApiDocument(info: OpenApiInfo, routes: readonly RouteDo
     paths,
     components: {
       schemas: { ErrorResponse: errorSchema },
+      securitySchemes: {
+        sessionCookie: {
+          type: "apiKey",
+          in: "cookie",
+          name: info.sessionCookieName ?? "fc_session",
+          description:
+            "Cookie HttpOnly definido por POST /api/v1/auth/login ou /auth/password/set. Requisições que alteram estado também passam pela verificação de origem (CSRF).",
+        },
+      },
     },
   };
 }

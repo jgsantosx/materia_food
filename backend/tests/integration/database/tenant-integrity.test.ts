@@ -2,14 +2,13 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 
 import { Prisma } from "@/generated/prisma/client";
 
-import { catchPrismaError, createAppClient, createOwnerClient, truncateAll } from "../helpers/db";
+import { asTenant, catchPrismaError, createAppClient, createOwnerClient, truncateAll } from "../helpers/db";
 import {
   createCategory,
   createCustomer,
   createOrder,
   createProduct,
   createTenantWithStore,
-  ensureRoles,
 } from "../helpers/fixtures";
 
 /**
@@ -54,7 +53,7 @@ describe("FKs compostas — referências cruzadas entre lojas/tenants", () => {
   it("rejeita linha cujo tenant_id não corresponde ao tenant da loja", async () => {
     const { a, b } = await twoTenants();
     const error = await catchPrismaError(
-      app.category.create({ data: { tenantId: a.tenant.id, storeId: b.store.id, name: "Intrusa" } }),
+      asTenant(app, a.tenant.id).category.create({ data: { tenantId: a.tenant.id, storeId: b.store.id, name: "Intrusa" } }),
     );
     expect(error.code).toBe(FK_VIOLATION);
   });
@@ -66,7 +65,7 @@ describe("FKs compostas — referências cruzadas entre lojas/tenants", () => {
     const foreignProduct = await createProduct(app, b.store, (await createCategory(app, b.store)).id);
 
     const error = await catchPrismaError(
-      app.orderItem.create({
+      asTenant(app, a.tenant.id).orderItem.create({
         data: {
           tenantId: a.tenant.id,
           storeId: a.store.id,
@@ -92,16 +91,16 @@ describe("FKs compostas — referências cruzadas entre lojas/tenants", () => {
   it("rejeita adicional de outra loja no carrinho", async () => {
     const { a, b } = await twoTenants();
     const product = await createProduct(app, a.store, (await createCategory(app, a.store)).id);
-    const foreignGroup = await app.optionGroup.create({
+    const foreignGroup = await asTenant(app, b.tenant.id).optionGroup.create({
       data: { tenantId: b.tenant.id, storeId: b.store.id, name: "Adicionais" },
     });
-    const foreignOption = await app.productOption.create({
+    const foreignOption = await asTenant(app, b.tenant.id).productOption.create({
       data: { tenantId: b.tenant.id, storeId: b.store.id, optionGroupId: foreignGroup.id, name: "Bacon" },
     });
     const guest = await app.guestSession.create({
       data: { tokenHash: "a".repeat(64), expiresAt: new Date(Date.now() + 3_600_000) },
     });
-    const cart = await app.cart.create({
+    const cart = await asTenant(app, a.tenant.id).cart.create({
       data: {
         tenantId: a.tenant.id,
         storeId: a.store.id,
@@ -109,7 +108,7 @@ describe("FKs compostas — referências cruzadas entre lojas/tenants", () => {
         expiresAt: new Date(Date.now() + 3_600_000),
       },
     });
-    const item = await app.cartItem.create({
+    const item = await asTenant(app, a.tenant.id).cartItem.create({
       data: {
         tenantId: a.tenant.id,
         storeId: a.store.id,
@@ -121,7 +120,7 @@ describe("FKs compostas — referências cruzadas entre lojas/tenants", () => {
     });
 
     const error = await catchPrismaError(
-      app.cartItemOption.create({
+      asTenant(app, a.tenant.id).cartItemOption.create({
         data: { tenantId: a.tenant.id, storeId: a.store.id, cartItemId: item.id, optionId: foreignOption.id },
       }),
     );
@@ -131,11 +130,11 @@ describe("FKs compostas — referências cruzadas entre lojas/tenants", () => {
   it("rejeita vincular grupo de adicionais de outra loja a um produto", async () => {
     const { a, b } = await twoTenants();
     const product = await createProduct(app, a.store, (await createCategory(app, a.store)).id);
-    const foreignGroup = await app.optionGroup.create({
+    const foreignGroup = await asTenant(app, b.tenant.id).optionGroup.create({
       data: { tenantId: b.tenant.id, storeId: b.store.id, name: "Tamanho" },
     });
     const error = await catchPrismaError(
-      app.productOptionGroup.create({
+      asTenant(app, a.tenant.id).productOptionGroup.create({
         data: { tenantId: a.tenant.id, storeId: a.store.id, productId: product.id, optionGroupId: foreignGroup.id },
       }),
     );
@@ -144,7 +143,7 @@ describe("FKs compostas — referências cruzadas entre lojas/tenants", () => {
 
   it("rejeita cupom de uma loja restrito a produto de outra", async () => {
     const { a, b } = await twoTenants();
-    const coupon = await app.coupon.create({
+    const coupon = await asTenant(app, a.tenant.id).coupon.create({
       data: {
         tenantId: a.tenant.id,
         storeId: a.store.id,
@@ -156,7 +155,7 @@ describe("FKs compostas — referências cruzadas entre lojas/tenants", () => {
     });
     const foreignProduct = await createProduct(app, b.store, (await createCategory(app, b.store)).id);
     const error = await catchPrismaError(
-      app.couponProduct.create({
+      asTenant(app, a.tenant.id).couponProduct.create({
         data: { tenantId: a.tenant.id, storeId: a.store.id, couponId: coupon.id, productId: foreignProduct.id },
       }),
     );
@@ -164,14 +163,13 @@ describe("FKs compostas — referências cruzadas entre lojas/tenants", () => {
   });
 
   it("rejeita membership restrita a uma loja de outro tenant", async () => {
-    await ensureRoles(owner);
     const { a, b } = await twoTenants();
     const user = await app.user.create({
       data: { email: "dono@loja-a.com", name: "Dono", passwordHash: "argon2id$placeholder" },
     });
     const error = await catchPrismaError(
       app.membership.create({
-        data: { userId: user.id, roleKey: "OWNER", tenantId: a.tenant.id, storeId: b.store.id },
+        data: { userId: user.id, roleKey: "MANAGER", tenantId: a.tenant.id, storeId: b.store.id },
       }),
     );
     expect(error.code).toBe(FK_VIOLATION);

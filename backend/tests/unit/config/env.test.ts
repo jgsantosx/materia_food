@@ -71,6 +71,21 @@ describe("parseEnv", () => {
     expect(() => parseEnv({ ...validEnv, API_DOCS_ENABLED: "talvez" })).toThrow(/API_DOCS_ENABLED/);
   });
 
+  it("TRUSTED_PROXY_HOPS: padrão 1, limitado a 0–5", () => {
+    expect(parseEnv(validEnv).TRUSTED_PROXY_HOPS).toBe(1);
+    expect(parseEnv({ ...validEnv, TRUSTED_PROXY_HOPS: "2" }).TRUSTED_PROXY_HOPS).toBe(2);
+    expect(() => parseEnv({ ...validEnv, TRUSTED_PROXY_HOPS: "9" })).toThrow(/TRUSTED_PROXY_HOPS/);
+  });
+
+  it("SMTP opcional, mas MAIL_FROM é obrigatório quando SMTP_URL está definido", () => {
+    expect(parseEnv({ ...validEnv, SMTP_URL: "" }).SMTP_URL).toBeUndefined();
+    expect(() => parseEnv({ ...validEnv, SMTP_URL: "smtp://mailpit:1025" })).toThrow(/MAIL_FROM/);
+    expect(() => parseEnv({ ...validEnv, SMTP_URL: "http://mailpit:1025", MAIL_FROM: "a@b.com" })).toThrow(/SMTP_URL/);
+    const env = parseEnv({ ...validEnv, SMTP_URL: "smtps://u:p@smtp.exemplo.com:465", MAIL_FROM: "Food Commerce <nao-responda@exemplo.com>" });
+    expect(env.MAIL_FROM).toBe("Food Commerce <nao-responda@exemplo.com>");
+    expect(() => parseEnv({ ...validEnv, SMTP_URL: "smtp://h:25", MAIL_FROM: "sem-arroba" })).toThrow(/MAIL_FROM/);
+  });
+
   it("retorna um objeto imutável", () => {
     const env = parseEnv(validEnv);
     expect(Object.isFrozen(env)).toBe(true);

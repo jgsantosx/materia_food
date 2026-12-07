@@ -127,3 +127,20 @@ function uniqueConstraintDetails(error: Prisma.PrismaClientKnownRequestError): R
   if (typeof constraint?.index === "string") return { constraint: constraint.index };
   return {};
 }
+
+/**
+ * Identifica a constraint única violada (nome do índice com driver adapter, ou
+ * os campos sem adapter). Os services usam isto para devolver conflitos de
+ * domínio (ex.: SLUG_TAKEN) em vez do 409 genérico.
+ */
+export function getUniqueViolation(error: unknown): { constraint?: string; fields?: string[] } | null {
+  if (!(error instanceof Prisma.PrismaClientKnownRequestError)) return null;
+  const cause = driverAdapterCause(error);
+  const sqlState = cause?.originalCode ?? cause?.code;
+  if (error.code !== "P2002" && sqlState !== "23505") return null;
+  const details = uniqueConstraintDetails(error);
+  return {
+    ...(typeof details.constraint === "string" ? { constraint: details.constraint } : {}),
+    ...(Array.isArray(details.fields) ? { fields: details.fields.map(String) } : {}),
+  };
+}

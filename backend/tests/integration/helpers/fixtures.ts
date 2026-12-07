@@ -2,9 +2,12 @@ import { randomBytes, randomUUID } from "node:crypto";
 
 import { Prisma, type PrismaClient } from "@/generated/prisma/client";
 
+import { asTenant } from "./db";
+
 /**
  * Fábricas mínimas para montar cenários de teste. Valores determinísticos e
- * explícitos; nada aqui é usado fora da suíte de testes.
+ * explícitos; nada aqui é usado fora da suíte de testes. Tabelas sob RLS são
+ * gravadas no contexto do tenant dono da linha (asTenant).
  */
 
 export async function createTenantWithStore(db: PrismaClient, slug: string) {
@@ -16,7 +19,7 @@ export async function createTenantWithStore(db: PrismaClient, slug: string) {
 type StoreRef = { tenantId: string; id: string };
 
 export function createCategory(db: PrismaClient, store: StoreRef, name = "Lanches") {
-  return db.category.create({ data: { tenantId: store.tenantId, storeId: store.id, name } });
+  return asTenant(db, store.tenantId).category.create({ data: { tenantId: store.tenantId, storeId: store.id, name } });
 }
 
 export function createProduct(
@@ -25,7 +28,7 @@ export function createProduct(
   categoryId: string,
   overrides: Partial<Prisma.ProductUncheckedCreateInput> = {},
 ) {
-  return db.product.create({
+  return asTenant(db, store.tenantId).product.create({
     data: {
       tenantId: store.tenantId,
       storeId: store.id,
@@ -38,7 +41,7 @@ export function createProduct(
 }
 
 export function createCustomer(db: PrismaClient, tenantId: string, phone = "+5521999990000") {
-  return db.customer.create({ data: { tenantId, name: "Cliente Teste", phone } });
+  return asTenant(db, tenantId).customer.create({ data: { tenantId, name: "Cliente Teste", phone } });
 }
 
 /** Pedido mínimo consistente (subtotal 29.90, sem desconto/taxa). */
@@ -53,7 +56,7 @@ export async function createOrder(
     data: { orderSequence: { increment: 1 } },
     select: { orderSequence: true },
   });
-  return db.order.create({
+  return asTenant(db, store.tenantId).order.create({
     data: {
       tenantId: store.tenantId,
       storeId: store.id,
@@ -72,15 +75,4 @@ export async function createOrder(
       ...overrides,
     },
   });
-}
-
-export async function ensureRoles(db: PrismaClient) {
-  const roles = [
-    { key: "SUPER_ADMIN", name: "Super administrador", scope: "PLATFORM" },
-    { key: "OWNER", name: "Proprietário", scope: "TENANT" },
-    { key: "CUSTOMER", name: "Cliente", scope: "CUSTOMER" },
-  ] as const;
-  for (const role of roles) {
-    await db.role.upsert({ where: { key: role.key }, update: {}, create: role });
-  }
 }

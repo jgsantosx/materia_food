@@ -13,8 +13,8 @@ configurações próprios, **isolados** dos demais.
 
 | Fase | Escopo | Status |
 |---|---|---|
-| 1. Fundação | Estrutura, Docker, Postgres (papéis owner/app), Prisma + schema completo v1, env validado, erros/respostas padronizados, health, OpenAPI, frontend com design tokens | ✅ concluída, aguardando validação |
-| 2. Multi-tenant + Auth | RLS, escopo de tenant, sessões, RBAC, tenants/lojas/membros | ⏳ |
+| 1. Fundação | Estrutura, Docker, Postgres (papéis owner/app), Prisma + schema completo v1, env validado, erros/respostas padronizados, health, OpenAPI, frontend com design tokens | ✅ validada |
+| 2. Multi-tenant + Auth | RLS, contexto de tenant, cadastro/login/sessões/senha, RBAC, CSRF, rate limit, empresas/lojas/equipe, auditoria, painel SaaS via API, telas de conta | ✅ concluída, aguardando validação |
 | 3. Catálogo | Categorias, produtos, adicionais | ⏳ |
 | 4. Clientes e pedidos | Guest checkout, carrinho, pedidos, máquina de estados | ⏳ |
 | 5. Operação | Loja, KDS, entregas, cupons | ⏳ |
@@ -49,19 +49,38 @@ configurações próprios, **isolados** dos demais.
 ## Início rápido: stack completa no Docker
 
 ```bash
-./scripts/setup-dev-env.sh                # cria .env (raiz) com segredos aleatórios
-docker compose up -d --build              # postgres, redis, migrate, backend, frontend
+./scripts/setup-dev-env.sh                # cria .env (raiz) com segredos aleatórios + COMPOSE_FILE de dev
+docker compose up -d --build              # postgres, redis, mailpit, migrate (+ seed), backend, frontend
 docker compose ps                         # todos "healthy"; "migrate" termina com Exited (0)
 ```
+
+> O `.env` gerado pelo script define `COMPOSE_FILE=docker-compose.yml:docker-compose.dev.yml`,
+> então todo `docker compose …` usa o override de desenvolvimento (portas em `127.0.0.1`, Mailpit).
+> Em produção, o `.env` não tem essa linha.
 
 | URL | O que é |
 |---|---|
 | http://localhost:3000 | Página de status da plataforma (frontend consumindo a API) |
+| http://localhost:3000/cadastro · `/entrar` · `/painel` | Cadastro do negócio, login e painel inicial (Fase 2) |
+| http://localhost:8025 | **Mailpit**: caixa de entrada com todos os e-mails enviados em dev (nada sai para a internet) |
 | http://localhost:4000/api/v1/health | Liveness do backend |
 | http://localhost:4000/api/v1/health/ready | Readiness (PostgreSQL + Redis) |
 | http://localhost:4000/api/v1/docs | Swagger UI (só com `API_DOCS_ENABLED=true`) |
 
-Na stack completa, Postgres e Redis **não publicam portas**: só backend e migrate os alcançam.
+Sem o override de dev, Postgres e Redis **não publicam portas**: só backend e migrate os alcançam.
+
+### Primeiro administrador da plataforma (SUPER_ADMIN)
+
+Não existe cadastro público de administrador: o comando exige acesso ao servidor.
+
+```bash
+docker compose run --rm migrate npm run admin:create -- --email voce@empresa.com.br --name "Seu Nome"
+# pede a senha sem eco (mínimo 10 caracteres). Sem terminal interativo (CI):
+echo "$SENHA" | docker compose run --rm -T migrate npm run admin:create -- --email … --name "…" --password-stdin
+```
+
+É idempotente; se a conta já existir, só recebe o papel (a senha não muda). Fora do Docker:
+`cd backend && npm run admin:create -- --email … --name "…"`.
 
 ## Desenvolvimento local (hot reload)
 
@@ -70,13 +89,14 @@ Postgres e Redis rodam no Docker; backend e frontend rodam no host.
 ```bash
 # 1. Ambiente e infraestrutura
 ./scripts/setup-dev-env.sh
-docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d postgres redis
+docker compose up -d postgres redis mailpit
 
 # 2. Backend  →  http://localhost:4000
 cd backend
 npm ci
 npm run db:generate        # gera o Prisma Client
 npm run db:deploy          # aplica as migrations no banco de desenvolvimento
+npm run db:seed            # papéis e permissões (RBAC); idempotente
 npm run dev
 
 # 3. Frontend  →  http://localhost:3000   (outro terminal)
@@ -87,7 +107,8 @@ npm run dev
 
 > O override de dev publica o Postgres em `127.0.0.1:5433` (a 5432 costuma estar ocupada)
 > e o Redis em `127.0.0.1:6379`, e cria também o banco `food_commerce_test`.
-> Portas configuráveis em `.env` (`POSTGRES_HOST_PORT`, `REDIS_HOST_PORT`).
+> Portas configuráveis em `.env` (`POSTGRES_HOST_PORT`, `REDIS_HOST_PORT`, `MAILPIT_UI_HOST_PORT`,
+> `MAILPIT_SMTP_HOST_PORT`). O `backend/.env` gerado já aponta o SMTP para o Mailpit (`localhost:1025`).
 
 ## Comandos
 
@@ -107,6 +128,8 @@ npm run dev
 | `npm run db:migrate` | Aplica migrations pendentes em desenvolvimento |
 | `npm run db:deploy` | Aplica migrations (produção/CI) |
 | `npm run db:status` | Situação das migrations |
+| `npm run db:seed` | Sincroniza papéis/permissões com `src/modules/access/permissions.ts` (idempotente; remove concessões que saíram do código) |
+| `npm run admin:create -- --email … --name "…"` | Cria ou promove um administrador da plataforma |
 | `npm run db:studio` | Prisma Studio |
 
 ### Frontend (`cd frontend`)
@@ -141,6 +164,32 @@ npm test
   - **privilégios:** o papel `food_app` não é superusuário, não tem `BYPASSRLS` e não pode
     `CREATE`/`DROP`/`ALTER`/`TRUNCATE`;
   - **rotas reais:** `/health` e `/health/ready` com o banco de verdade.
+  - **Row-Level Security** (`database/row-level-security.test.ts`): sem contexto, zero linhas
+    (inclusive para o dono do schema); no contexto de A, só A; gravação com `tenant_id` de B é
+    recusada; `update`/`delete` em dados de B não afetam nada; o contexto não vaza entre
+    transações do pool; e **toda tabela com `tenant_id` tem RLS ativo e forçado**.
+  - **Seed RBAC** (`database/access-seed.test.ts`): banco = código, idempotente, remove sobras.
+  - **Isolamento pela API** (`api/tenant-isolation.test.ts`): o OWNER de A tenta ler, criar,
+    alterar e remover empresa, lojas, membros e auditoria de B trocando IDs na URL e no corpo
+    → 404/422 e nenhuma alteração; membro restrito a uma unidade não acessa a outra.
+  - **Autorização** (`api/authorization.test.ts`): matriz papel × rota (OWNER, MANAGER,
+    ATTENDANT, KITCHEN, DELIVERY), 401 sem sessão, SUPER_ADMIN sem acesso implícito às lojas,
+    empresa suspensa (`TENANT_INACTIVE`), loja desativada pela plataforma.
+  - **Autenticação** (`api/auth.test.ts`): cadastro sem senha → link → senha; anti-enumeração;
+    link de uso único e expirado; limites por conta e por IP (429 + `Retry-After`); logout;
+    sessão expirada/usuário desativado/cookie forjado; listar e encerrar sessões; recuperação e
+    troca de senha encerrando sessões.
+  - **Equipe** (`api/members.test.ts`): convite de pessoa sem conta (INVITED → aceite pelo link)
+    e com conta (ACTIVE), duplicidade, reenvio invalida o link anterior, último proprietário,
+    **duas remoções simultâneas**, remoção com efeito imediato, reconvite.
+  - **Empresas e plataforma** (`api/tenants-platform.test.ts`): onboarding auditado, validações
+    (slug, CPF/CNPJ), conflitos `SLUG_TAKEN`/`DOCUMENT_TAKEN` sem dados parciais, limite diário,
+    endereço da loja, criação de empresa pelo SUPER_ADMIN com convite ao proprietário.
+- **Unitários da Fase 2:** CSRF, IP do cliente, rate limit, tokens/HMAC, validadores (CPF, CNPJ,
+  slug, CEP, telefone, domínio, coordenadas), Argon2id e cookie de sessão, novas variáveis de ambiente.
+
+Os e-mails nos testes vão para uma caixa em memória (`TestMailbox`); os testes extraem o link
+do e-mail como uma pessoa faria.
 
 Segurança da suíte: os testes de integração **recusam rodar** se `DATABASE_URL` não apontar
 para um banco cujo nome termina em `_test`, e limpam todas as tabelas entre os testes.
@@ -178,6 +227,51 @@ cd backend && npm run test:integration
 Para a documentação interativa, defina `API_DOCS_ENABLED=true` no `.env` da raiz (ou suba
 com o `docker-compose.dev.yml`) e acesse http://localhost:4000/api/v1/docs.
 
+## Como validar a Fase 2 manualmente
+
+**No navegador** (stack de dev no ar):
+
+1. http://localhost:3000/cadastro → nome e e-mail (qualquer endereço: o Mailpit captura tudo).
+2. http://localhost:8025 → abra o e-mail "Confirme seu e-mail" e clique no link.
+3. Crie a senha → você cai no `/painel` já logado → cadastre a empresa e a primeira loja.
+4. "Sair" → http://localhost:3000/entrar → entre de novo. Teste também "Esqueci minha senha".
+5. Tente usar o mesmo link de e-mail duas vezes: "Este link é inválido ou expirou".
+
+**Pela API** (no terminal, simulando o navegador na origem do frontend):
+
+```bash
+H=(-H "Origin: http://localhost:3000" -H "Sec-Fetch-Site: same-origin" -H "Content-Type: application/json")
+EMAIL="teste.$(date +%s)@exemplo.com.br"
+
+# 1. Cadastro → 202 (mesma resposta para e-mail novo ou já cadastrado)
+curl -s -w "\n" "${H[@]}" -d "{\"name\":\"Pessoa Teste\",\"email\":\"$EMAIL\"}" http://localhost:3000/api/v1/auth/signup
+
+# 2. Token do link, lido do Mailpit
+TOKEN=$(curl -s "http://localhost:8025/api/v1/search?query=to:$EMAIL" \
+  | python3 -c 'import json,sys,re,urllib.request; m=json.load(sys.stdin)["messages"][0]; t=json.load(urllib.request.urlopen("http://localhost:8025/api/v1/message/"+m["ID"]))["Text"]; print(re.search(r"#token=([\w-]{43})", t).group(1))')
+
+# 3. Definir a senha → 200 + Set-Cookie: fc_session=…; HttpOnly; SameSite=Lax
+curl -s -w "\n" -c /tmp/fc.cookies "${H[@]}" -d "{\"token\":\"$TOKEN\",\"password\":\"uma frase longa de teste\"}" http://localhost:3000/api/v1/auth/password/set
+
+# 4. Quem sou eu, criar empresa, ver a empresa
+curl -s -w "\n" -b /tmp/fc.cookies http://localhost:3000/api/v1/me
+curl -s -w "\n" -b /tmp/fc.cookies "${H[@]}" -d '{"name":"Minha Empresa","store":{"name":"Minha Loja","slug":"minha-loja-'$(date +%s)'"}}' http://localhost:3000/api/v1/tenants
+
+# 5. CSRF: mesma requisição vinda de outra origem → 403 CSRF_REJECTED
+curl -s -w "\n" -b /tmp/fc.cookies -H "Origin: https://evil.example" -H "Sec-Fetch-Site: cross-site" -X POST http://localhost:3000/api/v1/auth/logout
+
+# 6. Força bruta: a 11ª tentativa errada para a mesma conta em 15 min → 429 com Retry-After
+#    (repetindo o roteiro várias vezes, o limite por IP — 30 tentativas/15 min — aparece antes)
+for i in $(seq 1 11); do curl -s -o /dev/null -w "%{http_code} " "${H[@]}" -d "{\"email\":\"$EMAIL\",\"password\":\"errada-$i-xyz\"}" http://localhost:3000/api/v1/auth/login; done; echo
+
+# 7. Logout → 204; depois disso /me → 401
+curl -s -o /dev/null -w "%{http_code}\n" -b /tmp/fc.cookies "${H[@]}" -X POST http://localhost:3000/api/v1/auth/logout
+curl -s -w "\n" -b /tmp/fc.cookies http://localhost:3000/api/v1/me
+```
+
+Todas as rotas, com exemplos e códigos de erro: http://localhost:4000/api/v1/docs.
+**Isolamento e autorização** são verificados pela suíte automatizada: `cd backend && npm test`.
+
 ---
 
 ## Banco de dados
@@ -206,9 +300,18 @@ de `docker/postgres/init/01-roles-and-databases.sh` e informe as duas URLs.
 | Arquivo | Uso |
 |---|---|
 | `.env.example` (raiz) | Docker Compose: senhas dos papéis, Redis, `AUTH_SECRET`, URLs públicas, portas |
-| `backend/.env.example` | Backend local: `DATABASE_URL`, `DATABASE_MIGRATION_URL`, `REDIS_URL`, `FRONTEND_URL`, `BACKEND_URL`, `CORS_ORIGINS`, `AUTH_SECRET`, `LOG_LEVEL`, `API_DOCS_ENABLED`, Mercado Pago (Fase 6) |
+| `backend/.env.example` | Backend local: `DATABASE_URL`, `DATABASE_MIGRATION_URL`, `REDIS_URL`, `FRONTEND_URL`, `BACKEND_URL`, `CORS_ORIGINS`, `AUTH_SECRET`, `TRUSTED_PROXY_HOPS`, `SMTP_URL`, `MAIL_FROM`, `LOG_LEVEL`, `API_DOCS_ENABLED`, Mercado Pago (Fase 6) |
 | `backend/.env.test.example` | Banco exclusivo dos testes de integração |
 | `frontend/.env.example` | `BACKEND_INTERNAL_URL` (lida em runtime) |
+
+Fase 2:
+
+| Variável | Padrão | Uso |
+|---|---|---|
+| `SMTP_URL` | vazio (e-mails desligados, log `mail.disabled`) | `smtp://` ou `smtps://usuario:senha@host:porta`. Cadastro, convite e recuperação **dependem** de e-mail |
+| `MAIL_FROM` | — (obrigatório com `SMTP_URL`) | `Nome <email@dominio>` |
+| `TRUSTED_PROXY_HOPS` | `1` | Proxies confiáveis que adicionam `X-Forwarded-For` (0–5). Define o IP usado no rate limit e na auditoria |
+| `AUTH_SECRET` | — | Também é a chave HMAC de sessões e links: **trocá-lo encerra todas as sessões e invalida links pendentes** |
 
 O backend valida tudo no boot (`src/config/env.ts`). Use senhas hexadecimais
 (`openssl rand -hex 32`): elas entram em URLs de conexão sem precisar de escape.
@@ -220,5 +323,8 @@ O backend valida tudo no boot (`src/config/env.ts`). Use senhas hexadecimais
 | Banco `food_commerce_test` não existe | O bootstrap só roda quando o volume é criado. Se o volume nasceu sem o override de dev, crie o banco manualmente (mesmos comandos de `docker/postgres/init`) ou, **apagando todos os dados locais**, recrie com `docker compose down -v` e suba com `-f docker-compose.dev.yml`. |
 | Alterou senhas no `.env` e o Postgres recusa login | As senhas dos papéis são definidas só na criação do volume. Altere com `ALTER ROLE ... PASSWORD` ou recrie o volume. |
 | Depois de reiniciar a máquina, readiness responde `unavailable` e o frontend mostra "API inacessível" | Com `ufw` ativo, as regras de firewall podem ser carregadas depois das do Docker e bloquear o tráfego entre containers. `docker compose down && docker compose up -d` recria as redes e restaura as regras. A configuração definitiva do firewall está prevista na Fase 7. |
+| Após um `docker compose run`, os testes não acham o banco em `localhost:5433` | O comando rodou sem o override de dev e recriou o Postgres sem a porta publicada. Confirme `COMPOSE_FILE=docker-compose.yml:docker-compose.dev.yml` no `.env` da raiz (o `setup-dev-env.sh` adiciona) e rode `docker compose up -d`. |
+| O e-mail de cadastro/recuperação não chega | Em dev, abra http://localhost:8025. Se o log do backend mostra `mail.skipped`/`mail.disabled`, falta `SMTP_URL` (no `backend/.env` ao rodar no host, ou no `.env` da raiz na stack). Falhas de SMTP aparecem como `job.failed`. Lembre do limite de 3 e-mails por endereço por hora. |
+| `429 RATE_LIMITED` durante testes manuais | Os limites estão na ARCHITECTURE §14. Com Redis, os contadores sobrevivem a reinícios do backend; para zerar em dev: `docker compose exec redis sh -c 'redis-cli --scan --pattern "fc:rl:*" \| xargs -r redis-cli del'`. |
 | Porta 5432/3000/4000 ocupada | Ajuste `POSTGRES_HOST_PORT`, `FRONTEND_HOST_PORT`, `BACKEND_HOST_PORT` no `.env`. |
 | `AGENTS.md` aparece em `backend/`/`frontend/` | Gerado automaticamente pelo `next dev` 16.5 (orientação para agentes de IA). Pode ser versionado ou desativado com `agentRules: false` no `next.config.ts`. |

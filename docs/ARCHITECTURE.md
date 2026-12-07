@@ -40,7 +40,7 @@
 | D1 | **Estratégia multi-tenant** | (a) banco por tenant; (b) schema por tenant; (c) banco e schema compartilhados com `tenant_id` | **(c) + FKs compostas + Row-Level Security.** (a) e (b) multiplicam migrations, conexões e custo de operação numa VPS; o Prisma não suporta bem schemas dinâmicos. (c) escala para milhares de lojas, e as três camadas de defesa (seção 7) compensam o risco de vazamento. |
 | D2 | **Tenant × Store** | Tenant = loja (1:1) | **Tenant = empresa contratante** (fronteira de isolamento, cobrança). **Store = unidade/loja virtual** (slug, domínio, tema, cardápio, pedidos). A maioria dos tenants terá 1 loja, mas redes com várias unidades funcionam sem remodelagem. Clientes pertencem ao tenant (compartilhados entre as unidades da mesma marca). |
 | D3 | **Identificação do tenant** | `tenantId` no body/header; subdomínio via header `Host` | **Rotas públicas: slug na URL** (`/api/v1/public/stores/{slug}/...`), resolvido no servidor para `store → tenant`, verificando status. **Rotas de gestão:** `storeId` na URL, **validado contra a membership** do usuário da sessão. **Domínios personalizados:** o frontend resolve `host → slug` via endpoint público. Nenhum `tenantId` vindo do cliente é usado para autorizar nada. |
-| D4 | **Sessões** | JWT stateless | **Token opaco aleatório (256 bits) em cookie HttpOnly/Secure/SameSite=Lax; no banco guardamos só o hash SHA-256.** Permite logout real, revogação, listagem de sessões e expiração deslizante. O JWT exigiria uma lista de bloqueio para fazer o mesmo. |
+| D4 | **Sessões** | JWT stateless | **Token opaco aleatório (256 bits) em cookie HttpOnly/Secure/SameSite=Lax; no banco guardamos só o HMAC-SHA256 do token (chave: `AUTH_SECRET`).** Permite logout real, revogação, listagem de sessões e expiração deslizante. O JWT exigiria uma lista de bloqueio para fazer o mesmo. Com HMAC, uma cópia do banco não permite fabricar nem usar tokens sem o segredo. |
 | D5 | **Mesma origem para a API** | API em `api.foodcommerce.com.br` com CORS + cookies `SameSite=None` | **Mesma origem.** Cookies de terceiros são bloqueados no Safari/Firefox; em domínio personalizado (`pedidos.hamburgueriax.com.br`) o login quebraria. O CORS continua configurado (lista explícita) para outros clientes web. |
 | D6 | **Hash de senha** | bcrypt, scrypt | **Argon2id** (`@node-rs/argon2`, binários pré-compilados, sem node-gyp), a recomendação atual da OWASP. |
 | D7 | **Validação** | Yup, class-validator | **Zod 4**: inferência de tipos (DTOs sem duplicação) e geração de JSON Schema nativa (`z.toJSONSchema`) para o OpenAPI, sem outra biblioteca. |
@@ -53,10 +53,13 @@
 | D14 | **Logs** | pino | **Logger JSON próprio (~100 linhas) com redação de campos sensíveis.** O pino usa worker threads nos transports, que conflitam com o bundling do Next; não precisamos desses recursos. |
 | D15 | **Testes** | Jest; mocks do Prisma | **Vitest** (TS/ESM nativo, rápido). Testes de integração rodam **contra PostgreSQL real** (banco `_test`), porque isolamento multi-tenant, constraints e transações não podem ser validados com mocks. |
 | D16 | **Proxy de produção** | Nginx + certbot | **Caddy** (Fase 7): HTTPS automático e *on-demand TLS* com endpoint `ask`, que emite certificado só para domínios cadastrados. É exatamente o que os domínios personalizados exigem. |
+| D17 | **Cadastro de conta** (Fase 2) | Cadastro com senha + e-mail de confirmação depois | **Cadastro sem senha: nome + e-mail → link → a pessoa cria a senha.** Quem cadastra o e-mail de outra pessoa não consegue definir a senha dela (ataque de *pre-account takeover*), e a conta só autentica com o e-mail comprovado. O mesmo link serve para convite de equipe e recuperação de senha (`/definir-senha#token=…`). |
+| D18 | **E-mail transacional** (Fase 2) | API HTTP de um provedor específico (SES, Resend…) | **SMTP via `nodemailer`.** Cadastro, convites e recuperação de senha precisam de e-mail; SMTP funciona com qualquer provedor sem SDK proprietário. O `nodemailer` é a biblioteca SMTP de referência do Node, sem dependências nativas. Sem `SMTP_URL` o envio fica desligado e o boot avisa (`mail.disabled`). |
+| D19 | **E-mail em desenvolvimento** (Fase 2) | Enviar de verdade; logar o link no console | **Mailpit** só no `docker-compose.dev.yml`: captura todo e-mail (nada sai para a internet) e mostra a caixa de entrada em `http://localhost:8025`. Logar links no console vazaria tokens nos logs, o que a regra de logs proíbe. |
 
 ### Versões fixadas (dez/2026)
 
-Node 24 LTS (imagens Docker; mínimo 20.19 no desenvolvimento) · Next.js 16.5 · React 19 · TypeScript 6.0 · Prisma 7.10 (client sem engine Rust, driver adapter `pg`) · PostgreSQL 17 · Redis 8 · Zod 4 · Vitest 4 · Tailwind CSS 4.
+Node 24 LTS (imagens Docker; mínimo 20.19 no desenvolvimento) · Next.js 16.5 · React 19 · TypeScript 6.0 · Prisma 7.10 (client sem engine Rust, driver adapter `pg` 8.23) · PostgreSQL 17 · Redis 8 · Zod 4 · Vitest 4 · Tailwind CSS 4 · `@node-rs/argon2` 2.2 · `nodemailer` 10.6 · Mailpit 1.34 (só dev).
 
 > O tag `latest` do CLI `prisma` aponta para um release candidate 8.0; fixamos a 7.10.1 estável.
 
@@ -140,10 +143,10 @@ modules/orders/
 Route Handler (app/api/v1/...)
   └─ apiHandler(): request-id, try/catch, log, envelope de erro
       ├─ parse: params/query/body com Zod  → 400 com detalhes
-      ├─ contexto: sessão → usuário → membership(storeId) → permissão   (Fase 2)
+      ├─ contexto: requireSession → requireTenantAccess/requireStoreAccess (membership + permissão)
       │            ou slug → store ativa → tenant ativo                  (rotas públicas)
-      ├─ service.metodo(scope, dto)       → regras de negócio
-      │    └─ repository.metodo(scope, …) → Prisma (sempre filtrado por tenant/store)
+      ├─ service.metodo(access, dto)      → regras de negócio
+      │    └─ withTenant(tenantId, db => …) → transação com app.tenant_id (RLS) + filtro explícito
       └─ ok()/created()/paginated()       → { data, meta }
 ```
 
@@ -151,7 +154,7 @@ Regras:
 
 1. **Route Handlers não contêm regra de negócio.** Eles fazem parse, montam o contexto, chamam o service e devolvem a resposta.
 2. **Services** orquestram regras e transações e não conhecem `Request`/`Response`.
-3. **Repositories** recebem um `TenantScope { tenantId, storeId? }` obrigatório no primeiro parâmetro. Não existe método de repository de dados de tenant sem escopo.
+3. **Acesso a dados de tenant** acontece dentro de `withTenant(tenantId, (db) => …)` (`shared/database/tenant-context.ts`): uma transação que primeiro executa `set_config('app.tenant_id', …, true)`. O `db` recebido tem o tipo marcado `TenantDb`; funções auxiliares que gravam dados de tenant exigem `TenantDb` na assinatura, então não compilam com um client sem contexto. Os services usam o Prisma diretamente (ele já é o *data mapper*); uma camada de repositories só seria criada onde houver consulta reaproveitada por vários services. O filtro explícito por `tenantId`/`storeId` continua obrigatório mesmo com o RLS: são camadas independentes.
 4. **DTOs de saída** são montados explicitamente (whitelist de campos) e nunca devolvem a entidade do Prisma inteira. Isso evita vazar `passwordHash`, `trackingTokenHash` ou dados de outros clientes.
 5. **Erros** são lançados como `AppError` (ou subclasses) e convertidos num único ponto.
 
@@ -162,10 +165,14 @@ Regras:
 | Módulo | Responsabilidade | Fase |
 |---|---|---|
 | `health` | Liveness (`/health`) e readiness (`/health/ready`: banco + Redis) | 1 |
-| `auth` | Cadastro, login, logout, sessões, recuperação/alteração de senha, rate limit de login, CSRF | 2 |
-| `users` | Perfil do usuário, listagem de vínculos (memberships) | 2 |
-| `tenants` | CRUD de tenants pelo SUPER_ADMIN, status (ativo/suspenso) | 2 |
-| `stores` | Loja: dados, slug, domínio personalizado, tema, configurações, horários, formas de pagamento, membros | 2 / 5 |
+| `auth` | Cadastro sem senha, definição de senha por link (cadastro/convite/recuperação), login, logout, sessões (listar/encerrar), troca de senha, limpeza periódica de sessões e links expirados | 2 |
+| `access` | Matriz RBAC no código (`permissions.ts`) + seed idempotente; `requireTenantAccess`, `requireStoreAccess`, `requirePlatformAccess` | 2 |
+| `users` | `GET/PATCH /me`: perfil e vínculos ativos (empresas, papéis, permissões, lojas visíveis) | 2 |
+| `tenants` | Onboarding (empresa + primeira loja + vínculo OWNER), leitura e edição da empresa | 2 |
+| `stores` | Criação de unidades, leitura e edição da loja (dados, slug, domínio, endereço, coordenadas, status). Tema, horários e pagamentos na Fase 5 | 2 / 5 |
+| `members` | Equipe: convite (conta nova ou existente), papel/loja, remoção, reenvio de convite, regra do último proprietário | 2 |
+| `audit` | Registro de operações sensíveis na mesma transação da operação; consulta por empresa e da plataforma | 2 |
+| `platform` | SUPER_ADMIN: listar/criar/suspender empresas, status de lojas, auditoria da plataforma | 2 |
 | `catalog` | Leitura pública do cardápio (agregado categorias + produtos + adicionais), cache | 3 |
 | `categories` | CRUD, ordenação, ativação | 3 |
 | `products` | CRUD, imagens, preço/promoção, disponibilidade, destaque, estoque opcional | 3 |
@@ -257,8 +264,12 @@ Defesa em camadas: uma falha em qualquer camada é contida pelas seguintes.
 | 1. Resolução no servidor | Slug/storeId da URL → `stores` (status ativo, tenant ativo). Para gestão: a sessão precisa ter **membership ativa** no tenant (e na loja, se restrita) com a **permissão** exigida. `tenantId` nunca vem do cliente. | Acesso a uma loja alheia trocando IDs na URL |
 | 2. Escopo obrigatório nos repositories | Todo método recebe `TenantScope` e aplica `where: { tenantId, storeId, ... }` (chaves únicas compostas `storeId_id`). Updates/deletes usam `updateMany/deleteMany` com escopo ou `where` único composto: um ID de outra loja resulta em **404**, nunca em alteração. | Bug de lógica em service |
 | 3. FKs compostas | Seção 6.3: referências cruzadas entre lojas são rejeitadas pelo banco. | Injeção de IDs de outra loja em payloads (ex.: `productId` alheio no carrinho) |
-| 4. Row-Level Security (Fase 2) | `ENABLE` + `FORCE ROW LEVEL SECURITY` nas tabelas de tenant; política `tenant_id = current_setting('app.tenant_id')`. A aplicação conecta com o papel **`food_app`** (sem `BYPASSRLS`, sem DDL). Cada operação de tenant roda numa transação que executa `set_config('app.tenant_id', $1, true)` (escopo de transação, seguro com pool). Contextos de sistema (webhook, resolução de slug) usam um caminho explícito e auditável. | Consulta que "esqueceu" o filtro de tenant |
-| 5. Testes automatizados | Suíte de isolamento: para cada recurso, o tenant B tenta listar/ler/alterar/excluir dados do tenant A, e o resultado esperado é 404/403 e nenhuma linha afetada. Testes diretos no banco das FKs compostas e do RLS. | Regressões |
+| 4. Row-Level Security (Fase 2) | `ENABLE` + `FORCE ROW LEVEL SECURITY` em **todas** as tabelas com `tenant_id` (26 tabelas operacionais + `audit_logs`), política `tenant_isolation`: `tenant_id = app_current_tenant_id()`. A aplicação conecta com o papel **`food_app`** (sem `BYPASSRLS`, sem DDL). Cada operação de tenant roda em `withTenant`, que executa `set_config('app.tenant_id', $1, true)` (escopo de transação, seguro com pool). Sem contexto, as consultas a essas tabelas devolvem **zero linhas** e as gravações falham. | Consulta que "esqueceu" o filtro de tenant |
+| 5. Testes automatizados | `tests/integration/api/tenant-isolation.test.ts`: o OWNER de A, com todas as permissões, tenta ler/criar/alterar/excluir empresa, lojas, membros e auditoria de B trocando IDs na URL e no corpo → 404/422 e nenhuma alteração. `authorization.test.ts`: matriz papel × rota. `row-level-security.test.ts`: RLS no banco, incluindo um teste que **falha se alguma tabela com `tenant_id` ficar sem política**. | Regressões |
+
+**Exceções ao RLS (tabelas de diretório):** `stores` e `memberships` são consultadas *antes* de existir um tenant em contexto (resolver slug/domínio → loja; descobrir as empresas do usuário logado) e por isso não têm RLS. São protegidas pelas camadas 1–3: todo acesso passa por `requireTenantAccess`/`requireStoreAccess` e filtra por `tenantId` explicitamente. `audit_logs` tem RLS com `tenant_id IS NOT DISTINCT FROM app_current_tenant_id()`: sem contexto, só registros de plataforma (`tenant_id` nulo); no contexto de uma empresa, só os dela. `users`, `sessions`, `user_tokens`, `roles` e `permissions` não pertencem a tenant.
+
+**Ordem das verificações de acesso (`modules/access/access.service.ts`):** sem sessão → 401; sem vínculo ativo com a empresa (ou com a loja, se o vínculo for restrito a uma unidade) → **404**, para não revelar que o recurso existe; empresa suspensa/cancelada → 403 `TENANT_INACTIVE`; vínculo sem a permissão exigida → 403. O vínculo é relido do banco a cada requisição, então remover um membro ou suspender uma empresa tem efeito imediato.
 
 Papéis do PostgreSQL:
 
@@ -274,6 +285,10 @@ Domínios personalizados: `stores.custom_domain` (único). O frontend chama `GET
 
 | Permissão | OWNER | MANAGER | ATTENDANT | KITCHEN | DELIVERY |
 |---|:-:|:-:|:-:|:-:|:-:|
+| `tenant.manage` (dados cadastrais da empresa; ver CPF/CNPJ) | ✓ | | | | |
+| `stores.create` (novas unidades) | ✓ | | | | |
+| `audit.read` (auditoria da empresa) | ✓ | | | | |
+| `store.read` (dados da loja) | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `store.settings.manage` (dados, tema, horários, pagamentos) | ✓ | ✓ | | | |
 | `store.members.manage` | ✓ | | | | |
 | `catalog.manage` | ✓ | ✓ | | | |
@@ -291,7 +306,14 @@ Domínios personalizados: `stores.custom_domain` (único). O frontend chama `GET
 | `payments.manage` (baixa manual, estorno) | ✓ | ✓ | | | |
 | `reports.read` | ✓ | ✓ | | | |
 
-O `SUPER_ADMIN` tem as permissões `platform.*` (tenants, lojas, usuários, auditoria) e **não** recebe acesso implícito aos dados operacionais das lojas; o suporte exige ação auditada. A matriz fica no banco (`roles`, `permissions`, `role_permissions`), semeada de forma idempotente a partir de uma definição versionada no código.
+O `SUPER_ADMIN` tem `platform.tenants.manage`, `platform.stores.manage` e `platform.audit.read`, e **não** recebe acesso implícito aos dados operacionais das lojas (testado: `GET /stores/{id}` responde 404 para ele); o suporte exige ação auditada. `CUSTOMER` existe como papel, mas não vira vínculo de equipe (o checkout é sem login). A matriz fica no banco (`roles`, `permissions`, `role_permissions`), sincronizada pelo seed a partir de `backend/src/modules/access/permissions.ts`: o seed também **remove** concessões que não estão no código, e um teste compara banco × código.
+
+Regras de vínculo:
+
+- Uma pessoa pode ter vínculos com várias empresas, com papéis diferentes (`GET /me` lista todos).
+- Um vínculo pode valer para a empresa inteira ou ficar restrito a uma loja (`storeId`). OWNER é sempre da empresa inteira (CHECK no banco).
+- Operações que exigem a empresa inteira (criar loja, administrar equipe, auditoria) negam vínculos restritos a uma loja.
+- A empresa nunca fica sem OWNER ativo: rebaixar ou remover o último é recusado (`LAST_OWNER`). Duas remoções simultâneas são serializadas com `SELECT … FOR UPDATE` na linha do tenant (testado com requisições concorrentes).
 
 ---
 
@@ -380,9 +402,23 @@ Valores enviados pelo cliente são ignorados. O frontend envia apenas `productId
 
 - **Entrada:** Zod em params/query/body; tamanho máximo de body; `Content-Type` exigido.
 - **SQL injection:** só Prisma parametrizado; SQL bruto apenas com template tags parametrizadas.
-- **Sessão:** cookie `__Host-fc_session` (HttpOnly, Secure, SameSite=Lax, Path=/), expiração deslizante, rotação no login, revogação no logout e na troca de senha.
-- **CSRF:** cookie SameSite=Lax + verificação de `Origin`/`Sec-Fetch-Site` em métodos não seguros + só aceitamos `application/json`.
-- **Rate limit:** login, recuperação de senha, checkout e endpoints públicos.
+- **Sessão:** cookie `__Host-fc_session` em HTTPS (`fc_session` em `http://localhost`), HttpOnly, Secure (HTTPS), SameSite=Lax, Path=/, sem Domain. Inatividade máxima de 7 dias (renovada a cada 15 min de uso), limite absoluto de 30 dias, no máximo 20 sessões ativas por usuário (as mais antigas são encerradas). Login cria uma sessão nova; logout revoga no servidor; troca de senha encerra as outras sessões; redefinição por link encerra todas.
+- **Senhas:** Argon2id (m=19 MiB, t=2, p=1), mínimo 10 / máximo 128 caracteres, diferente do e-mail. Hashes com parâmetros antigos são refeitos no próximo login.
+- **Links por e-mail:** token de 256 bits, guardado como HMAC, uso único, validade de 24 h (cadastro), 7 dias (convite) ou 1 h (recuperação); um link novo invalida o anterior do mesmo tipo. O token vai no **fragmento** da URL (`#token=`), que o navegador não envia ao servidor, a proxies nem no `Referer`, e a página o remove da barra de endereço ao ler.
+- **Anti-enumeração:** cadastro e recuperação respondem sempre 202 com a mesma mensagem; o e-mail é enviado em segundo plano (o tempo de resposta não depende de a conta existir). Login com e-mail inexistente executa uma verificação Argon2 descartável e devolve o mesmo `INVALID_CREDENTIALS`.
+- **CSRF:** verificado na borda (`src/proxy.ts` → `shared/security/csrf.ts`) para métodos não seguros: `Sec-Fetch-Site: same-origin`/`none` passa; com `Origin`, só origens confiáveis (CORS + `BACKEND_URL`) ou, em navegador sem `Sec-Fetch-Site`, o mesmo host; `Origin: null` é bloqueada; cliente sem `Origin` nem `Sec-Fetch-Site` (curl, servidor-servidor) passa, porque não carrega cookies de vítima. Rejeição: 403 `CSRF_REJECTED`. `/api/v1/webhooks/*` é isento (autenticado por assinatura na Fase 6). Somam-se o SameSite=Lax e a exigência de `application/json`.
+- **Rate limit** (janela fixa; Redis com fallback automático para memória; chaves pseudonimizadas com HMAC, sem e-mail/IP em claro):
+
+  | Regra | Limite |
+  |---|---|
+  | Login por IP / por e-mail | 30 / 10 a cada 15 min (o contador do e-mail zera após login correto) |
+  | Cadastro por IP · recuperação por IP | 10 por hora cada |
+  | E-mails por endereço (cadastro, recuperação) | 3 por hora (a resposta não muda) |
+  | Links (inspecionar/definir senha) por IP | 30 a cada 15 min |
+  | Troca de senha por usuário | 10 a cada 15 min |
+  | Novas empresas por usuário · convites por empresa | 5 por dia · 50 por hora |
+
+- **IP do cliente:** `TRUSTED_PROXY_HOPS` (padrão 1) define quantos proxies confiáveis adicionam `X-Forwarded-For`; vale o N-ésimo IP a partir da direita. **Limitação conhecida até a Fase 7:** o Next só preenche o cabeçalho quando ele não vem, e o rewrite `/api/*` do frontend o repassa como recebido. Sem um proxy de borda que reescreva o `X-Forwarded-For` (o Caddy da Fase 7), um cliente com acesso direto às portas consegue forjar o IP e contornar os limites **por IP**. Os limites por conta/e-mail continuam valendo. Por isso o compose publica as portas só em `127.0.0.1`, e o backend não deve ser exposto diretamente.
 - **Cabeçalhos:** `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, CSP restritiva nas respostas da API, HSTS em produção.
 - **Logs:** JSON estruturado, redação automática (`password`, `token`, `authorization`, `cookie`, `secret`, `cpf`, `card`...), sem corpo de requisição. Telefone e endereço não são logados.
 - **Segredos:** só em variáveis de ambiente, validadas no boot (o processo não sobe com configuração inválida).
@@ -392,8 +428,8 @@ Valores enviados pelo cliente são ignorados. O frontend envia apenas `productId
 
 ## 15. Infraestrutura
 
-- `docker-compose.yml`: `postgres` (volume `postgres_data`), `redis` (AOF, volume `redis_data`), `migrate` (job one-shot: `prisma migrate deploy`), `backend`, `frontend`. Health checks em todos; o backend só sobe depois que a migration termina com sucesso. Banco e Redis **não publicam portas** na stack completa.
-- `docker-compose.dev.yml`: publica Postgres (`127.0.0.1:5433`) e Redis (`127.0.0.1:6379`) para rodar backend/frontend com hot reload no host, e cria o banco `_test`.
+- `docker-compose.yml`: `postgres` (volume `postgres_data`), `redis` (AOF, volume `redis_data`), `migrate` (job one-shot: `prisma migrate deploy` + `prisma db seed`; também executa `npm run admin:create`), `backend`, `frontend`. Health checks em todos; o backend só sobe depois que a migration termina com sucesso. Banco e Redis **não publicam portas** na stack completa.
+- `docker-compose.dev.yml`: publica Postgres (`127.0.0.1:5433`) e Redis (`127.0.0.1:6379`) para rodar backend/frontend com hot reload no host, cria o banco `_test` e adiciona o **Mailpit** (caixa de entrada em `127.0.0.1:8025`, SMTP em `127.0.0.1:1025`). O `scripts/setup-dev-env.sh` grava `COMPOSE_FILE=docker-compose.yml:docker-compose.dev.yml` no `.env` de dev, para que qualquer `docker compose …` aplique o override. Sem ele, um `docker compose run` recriaria o Postgres sem a porta publicada.
 - Imagens: multi-stage, `output: "standalone"`, usuário não-root, `NODE_ENV=production`.
 - Produção (Fase 7): `docker-compose.prod.yml` com Caddy, limites de recursos, `restart: unless-stopped`, backup do Postgres (`pg_dump` agendado, fora do container), monitoramento.
 
@@ -431,6 +467,14 @@ Fatos verificados na implementação que influenciam as próximas fases:
 - **ESLint:** o backend usa ESLint 10 (type-aware). O frontend fica no ESLint 9 porque os plugins do `eslint-config-next` 16.5 ainda não suportam o 10.
 - **Imagem `migrate`** (~1 GB, contém todas as dependências de build). Por ser um job one-shot, otimizar fica para a Fase 7.
 - **Firewall do host:** com `ufw` ativo, após reboot o tráfego entre containers pode ser bloqueado até as redes serem recriadas. A Fase 7 inclui a configuração `ufw` + Docker da VPS.
+
+## 17.1 Notas de implementação (Fase 2)
+
+- **Relações em paralelo dentro de transação.** Um `findFirst`/`create` com 3+ relações aninhadas (`select: { role, store, user }`) dentro de `$transaction` faz o Prisma 7 disparar as consultas das relações em paralelo na mesma conexão. O `pg` 8 as enfileira (resultado correto), mas emite `DeprecationWarning: Calling client.query() when the client is already executing a query`; no `pg` 9 isso vira erro. A alternativa (`relationJoins`, uma consulta com JOIN) ainda é *preview* no Prisma 7.10. **Decisão:** `pg` fixado em 8.23.1; **não atualizar para o `pg` 9** antes de o `@prisma/adapter-pg` suportá-lo. No nosso código, consultas dentro de transação são sempre sequenciais (nunca `Promise.all` com o client da transação).
+- **`prisma migrate reset` bloqueado para agentes de IA.** O Prisma 7 recusa comandos destrutivos invocados por um agente sem consentimento explícito do usuário. Por isso os nomes das constraints da migration da Fase 2 ficaram com o sufixo `_check` original, em vez de reescrever a migration já aplicada.
+- **Campos desconhecidos no corpo são descartados** (comportamento padrão do Zod): um `tenantId` ou `id` enviado no corpo nunca chega ao service (testado). O endereço da loja vai aninhado em `address`; latitude/longitude ficam na raiz e são strings decimais.
+- **E-mail após o commit.** Convites e avisos são enviados só depois que a transação confirma (o service devolve uma função `notify`), em segundo plano (`runInBackground`). Uma falha de SMTP é logada (`job.failed`) e não desfaz a operação; o convite pode ser reenviado.
+- **Telas de conta do frontend** chamam a API na mesma origem (`/api/v1/...`) a partir do navegador, e não por Server Actions: assim o cookie é first-party, a checagem CSRF reconhece a origem e o rate limit vê o IP do usuário, não o do servidor do frontend. O `/painel` é renderizado no servidor repassando o cookie para `GET /me`; a autorização de cada ação continua no backend.
 
 ---
 

@@ -33,6 +33,13 @@ else
   echo "• .env já existe (mantido)"
 fi
 
+# Em desenvolvimento, todo `docker compose` usa também o override de dev (portas em
+# 127.0.0.1, Mailpit). Sem isso, um `docker compose run` recria o Postgres sem a porta.
+if ! grep -q '^COMPOSE_FILE=' .env; then
+  printf '\n# Desenvolvimento: aplica o override em todo comando docker compose.\nCOMPOSE_FILE=docker-compose.yml:docker-compose.dev.yml\n' >> .env
+  echo "✓ COMPOSE_FILE de desenvolvimento adicionado ao .env"
+fi
+
 set -a
 # shellcheck disable=SC1091
 . ./.env
@@ -52,6 +59,9 @@ FRONTEND_URL=http://localhost:3000
 BACKEND_URL=http://localhost:4000
 CORS_ORIGINS=http://localhost:3000
 AUTH_SECRET=${AUTH_SECRET}
+TRUSTED_PROXY_HOPS=1
+SMTP_URL=smtp://localhost:${MAILPIT_SMTP_HOST_PORT:-1025}
+MAIL_FROM=Food Commerce <nao-responda@foodcommerce.local>
 LOG_LEVEL=debug
 API_DOCS_ENABLED=true
 ENV

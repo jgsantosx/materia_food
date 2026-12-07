@@ -54,7 +54,9 @@ services:
       retries: 12
     networks: [data]
 
-  # Job one-shot: aplica migrations com o papel dono do schema e termina.
+  # Job one-shot: aplica migrations + seed RBAC com o papel dono do schema e termina.
+  # Também executa comandos de operação, ex.:
+  #   docker compose run --rm migrate npm run admin:create -- --email voce@empresa.com --name "Seu Nome"
   migrate:
     build:
       context: ./backend
@@ -80,6 +82,11 @@ services:
       BACKEND_URL: ${BACKEND_URL:-http://localhost:4000}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
       AUTH_SECRET: ${AUTH_SECRET:?defina AUTH_SECRET no .env}
+      # Quantos proxies confiáveis adicionam X-Forwarded-For na frente do backend.
+      TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-1}
+      # E-mail transacional (cadastro, convites, senha). Vazio = e-mails desativados.
+      SMTP_URL: ${SMTP_URL:-}
+      MAIL_FROM: ${MAIL_FROM:-}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       API_DOCS_ENABLED: ${API_DOCS_ENABLED:-false}
     depends_on:

@@ -3,14 +3,13 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { Prisma } from "@/generated/prisma/client";
 import { toAppError } from "@/shared/errors";
 
-import { catchPrismaError, createAppClient, createOwnerClient, truncateAll } from "../helpers/db";
+import { asTenant, catchPrismaError, createAppClient, createOwnerClient, truncateAll } from "../helpers/db";
 import {
   createCategory,
   createCustomer,
   createOrder,
   createProduct,
   createTenantWithStore,
-  ensureRoles,
 } from "../helpers/fixtures";
 
 /**
@@ -71,7 +70,7 @@ describe("catálogo", () => {
   it("rejeita grupo de adicionais com mínimo maior que o máximo", async () => {
     const { store } = await createTenantWithStore(app, "grupos");
     await expectRejected(
-      app.optionGroup.create({
+      asTenant(app, store.tenantId).optionGroup.create({
         data: { tenantId: store.tenantId, storeId: store.id, name: "Frutas", minSelections: 3, maxSelections: 2 },
       }),
       422,
@@ -135,8 +134,8 @@ describe("pedidos", () => {
       optionsTotal: D("4.00"),
       quantity: 2,
     };
-    await expectRejected(app.orderItem.create({ data: { ...item, totalPrice: D("59.80") } }), 422);
-    await expect(app.orderItem.create({ data: { ...item, totalPrice: D("67.80") } })).resolves.toBeTruthy();
+    await expectRejected(asTenant(app, tenant.id).orderItem.create({ data: { ...item, totalPrice: D("59.80") } }), 422);
+    await expect(asTenant(app, tenant.id).orderItem.create({ data: { ...item, totalPrice: D("67.80") } })).resolves.toBeTruthy();
   });
 
   it("permite no máximo um pagamento liquidado por pedido", async () => {
@@ -144,7 +143,7 @@ describe("pedidos", () => {
     const customer = await createCustomer(app, tenant.id);
     const order = await createOrder(app, store, customer.id);
     const payment = (key: string, status: "APPROVED" | "DECLINED") =>
-      app.payment.create({
+      asTenant(app, tenant.id).payment.create({
         data: {
           tenantId: tenant.id,
           storeId: store.id,
@@ -165,7 +164,6 @@ describe("pedidos", () => {
 
 describe("memberships", () => {
   it("só SUPER_ADMIN pode existir sem tenant, e CUSTOMER não é membership", async () => {
-    await ensureRoles(owner);
     const { tenant } = await createTenantWithStore(app, "membros");
     const user = await app.user.create({ data: { email: "ana@exemplo.com", name: "Ana", passwordHash: "x" } });
 

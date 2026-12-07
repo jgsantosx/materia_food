@@ -32,6 +32,7 @@
     "src/**/*.ts",
     "tests/**/*.ts",
     "prisma/**/*.ts",
+    "scripts/**/*.ts",
     "*.ts"
   ],
   "exclude": ["node_modules", ".next/standalone"]

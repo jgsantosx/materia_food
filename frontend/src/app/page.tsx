@@ -47,9 +47,12 @@ export default async function StatusPage() {
     <div className="mx-auto flex min-h-dvh w-full max-w-3xl flex-col gap-8 px-5 pb-10 pt-[max(1.5rem,env(safe-area-inset-top))]">
       <header className="flex items-center justify-between">
         <BrandMark />
-        <span className="rounded-control border border-border px-3 py-1 text-xs font-semibold text-muted-foreground">
-          Plataforma
-        </span>
+        <Link
+          href="/entrar"
+          className="inline-flex min-h-10 items-center rounded-control bg-inverse px-5 text-sm font-semibold text-inverse-foreground hover:opacity-90"
+        >
+          Entrar
+        </Link>
       </header>
 
       <section aria-labelledby="status-title" className="rounded-card bg-surface p-5 shadow-card sm:p-7">

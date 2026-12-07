@@ -41,8 +41,12 @@ export function created<T>(data: T, location?: string): Response {
   return ok(data, { status: 201, headers: location ? { Location: location } : undefined });
 }
 
-export function noContent(): Response {
-  return new Response(null, { status: 204 });
+export function noContent(headers?: Record<string, string>): Response {
+  return new Response(null, { status: 204, headers });
+}
+
+export function accepted(message: string): Response {
+  return ok({ message }, { status: 202 });
 }
 
 export function paginated<T>(items: T[], meta: PageMeta): Response {

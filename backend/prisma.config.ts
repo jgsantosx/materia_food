@@ -15,6 +15,8 @@ export default defineConfig({
   schema: "prisma/schema.prisma",
   migrations: {
     path: "prisma/migrations",
+    // Dados de referência (papéis/permissões RBAC). Idempotente.
+    seed: "tsx prisma/seed.ts",
   },
   datasource: {
     url: migrationUrl,

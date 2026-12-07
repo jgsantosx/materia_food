@@ -1,2 +1,2 @@
 export * from "./app-error";
-export { toAppError, zodIssuesToDetails } from "./to-app-error";
+export { getUniqueViolation, toAppError, zodIssuesToDetails } from "./to-app-error";

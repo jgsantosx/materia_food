@@ -3,7 +3,8 @@
 # Food Commerce — backend (Next.js Route Handlers + Prisma 7)
 #
 #   target "runner"  → servidor da API (imagem final, enxuta, não-root)
-#   target "migrate" → job one-shot: `prisma migrate deploy`
+#   target "migrate" → job one-shot: migrations + seed de referência (RBAC);
+#                      também executa comandos de operação (npm run admin:create)
 # =============================================================================
 ARG NODE_IMAGE=node:24-alpine
 
@@ -22,14 +23,21 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 RUN npm run build
 
-# --- migrations (one-shot) -------------------------------------------------------
+# --- migrations + seed + comandos de operação (one-shot) ------------------------
+# Usa o código-fonte (tsx) porque o seed e os comandos reaproveitam a matriz RBAC,
+# o hash de senha e os validadores da aplicação — uma única fonte de verdade.
 FROM base AS migrate
-ENV NODE_ENV=production
+ENV NODE_ENV=production \
+    PRISMA_HIDE_UPDATE_MESSAGE=1 \
+    NPM_CONFIG_UPDATE_NOTIFIER=false
 COPY --from=deps --chown=node:node /app/node_modules ./node_modules
-COPY --chown=node:node package.json prisma.config.ts ./
+COPY --chown=node:node package.json tsconfig.json prisma.config.ts ./
 COPY --chown=node:node prisma ./prisma
+COPY --chown=node:node src ./src
+COPY --chown=node:node scripts ./scripts
+RUN npx prisma generate && chown -R node:node src/generated
 USER node
-CMD ["npx", "prisma", "migrate", "deploy"]
+CMD ["sh", "-c", "npx prisma migrate deploy && npx prisma db seed"]
 
 # --- runtime ---------------------------------------------------------------------
 FROM base AS runner

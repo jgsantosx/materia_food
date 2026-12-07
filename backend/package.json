@@ -22,14 +22,18 @@
     "db:migrate:create": "prisma migrate dev --create-only",
     "db:deploy": "prisma migrate deploy",
     "db:status": "prisma migrate status",
+    "db:seed": "prisma db seed",
+    "admin:create": "tsx scripts/create-super-admin.ts",
     "db:studio": "prisma studio"
   },
   "dependencies": {
+    "@node-rs/argon2": "2.2.2",
     "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",
     "dotenv": "18.0.10",
     "ioredis": "6.1.1",
     "next": "16.5.0",
+    "nodemailer": "10.6.4",
     "pg": "8.23.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",

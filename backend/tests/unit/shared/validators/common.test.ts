@@ -1,0 +1,96 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  brDocumentSchema,
+  coordinateSchema,
+  emailSchema,
+  hostnameSchema,
+  isValidCnpj,
+  isValidCpf,
+  optionalText,
+  passwordSchema,
+  phoneSchema,
+  postalCodeSchema,
+  slugSchema,
+  stateSchema,
+  timezoneSchema,
+} from "@/shared/validators/common";
+
+describe("documentos brasileiros", () => {
+  it("valida dígitos verificadores de CPF e CNPJ", () => {
+    expect(isValidCpf("52998224725")).toBe(true);
+    expect(isValidCpf("52998224724")).toBe(false);
+    expect(isValidCpf("11111111111")).toBe(false);
+    expect(isValidCnpj("11222333000181")).toBe(true);
+    expect(isValidCnpj("11222333000180")).toBe(false);
+    expect(isValidCnpj("00000000000000")).toBe(false);
+  });
+
+  it("aceita com ou sem máscara e devolve só dígitos", () => {
+    expect(brDocumentSchema.parse(" 529.982.247-25 ")).toBe("52998224725");
+    expect(brDocumentSchema.parse("11.222.333/0001-81")).toBe("11222333000181");
+    expect(brDocumentSchema.safeParse("123").success).toBe(false);
+  });
+});
+
+describe("slug (subdomínio da loja)", () => {
+  it("normaliza para minúsculas e valida o formato DNS", () => {
+    expect(slugSchema.parse(" Hamburgueria-Do-Ze ")).toBe("hamburgueria-do-ze");
+    for (const invalid of ["ab", "-loja", "loja-", "loja_da_ana", "loja da ana", "a".repeat(64)]) {
+      expect(slugSchema.safeParse(invalid).success, invalid).toBe(false);
+    }
+  });
+
+  it("recusa endereços reservados pela plataforma", () => {
+    for (const reserved of ["api", "admin", "www", "painel"]) {
+      expect(slugSchema.safeParse(reserved).success, reserved).toBe(false);
+    }
+  });
+});
+
+describe("campos de cadastro", () => {
+  it("e-mail: trim + minúsculas", () => {
+    expect(emailSchema.parse("  Ana.Souza@Exemplo.COM ")).toBe("ana.souza@exemplo.com");
+    expect(emailSchema.safeParse("ana@").success).toBe(false);
+  });
+
+  it("senha: 10 a 128 caracteres e não só espaços", () => {
+    expect(passwordSchema.safeParse("curta").success).toBe(false);
+    expect(passwordSchema.safeParse(" ".repeat(12)).success).toBe(false);
+    expect(passwordSchema.safeParse("a".repeat(129)).success).toBe(false);
+    expect(passwordSchema.safeParse("frase longa e segura").success).toBe(true);
+  });
+
+  it("telefone E.164, UF, CEP e fuso horário", () => {
+    expect(phoneSchema.safeParse("+5521988887777").success).toBe(true);
+    expect(phoneSchema.safeParse("21988887777").success).toBe(false);
+    expect(stateSchema.parse(" sp ")).toBe("SP");
+    expect(stateSchema.safeParse("XX").success).toBe(false);
+    expect(postalCodeSchema.parse("20040-002")).toBe("20040002");
+    expect(postalCodeSchema.safeParse("2004-002").success).toBe(false);
+    expect(timezoneSchema.safeParse("America/Sao_Paulo").success).toBe(true);
+    expect(timezoneSchema.safeParse("Brasil/Rio").success).toBe(false);
+  });
+
+  it("domínio personalizado sem esquema, porta ou caminho", () => {
+    expect(hostnameSchema.parse("Pedidos.MinhaLoja.com.br")).toBe("pedidos.minhaloja.com.br");
+    for (const invalid of ["https://loja.com", "loja.com/menu", "loja.com:8080", "localhost"]) {
+      expect(hostnameSchema.safeParse(invalid).success, invalid).toBe(false);
+    }
+  });
+
+  it("coordenadas como texto decimal (sem float) dentro dos limites", () => {
+    expect(coordinateSchema(90).parse("-22.906847")).toBe("-22.906847");
+    expect(coordinateSchema(90).safeParse("91").success).toBe(false);
+    expect(coordinateSchema(90).safeParse("-22.9068471").success).toBe(false);
+    expect(coordinateSchema(180).safeParse("1e2").success).toBe(false);
+  });
+
+  it("texto opcional: string vazia limpa o campo", () => {
+    const schema = optionalText(10);
+    expect(schema.parse("   ")).toBeNull();
+    expect(schema.parse(" ok ")).toBe("ok");
+    expect(schema.parse(null)).toBeNull();
+    expect(schema.safeParse("x".repeat(11)).success).toBe(false);
+  });
+});

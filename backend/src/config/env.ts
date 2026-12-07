@@ -60,12 +60,37 @@ export const envSchema = z.object({
 
   AUTH_SECRET: z.string().min(32, "deve ter pelo menos 32 caracteres (gere com: openssl rand -hex 32)"),
 
+  /**
+   * Quantos proxies reversos confiáveis ficam na frente do backend (Caddy = 1).
+   * O IP do cliente (rate limit, sessões, auditoria) é lido de X-Forwarded-For
+   * contando esse número de saltos a partir da direita. 0 = ignorar o cabeçalho.
+   */
+  TRUSTED_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(1),
+
+  // E-mail transacional (cadastro, convites, recuperação de senha). Sem SMTP_URL,
+  // nenhum e-mail é enviado e o boot registra o aviso `mail.disabled`.
+  SMTP_URL: z.preprocess(
+    emptyToUndefined,
+    z.url({ protocol: /^smtps?$/, error: "deve ser uma URL smtp://usuario:senha@host:porta ou smtps://" }).optional(),
+  ),
+  MAIL_FROM: z.preprocess(
+    emptyToUndefined,
+    z
+      .string()
+      .regex(/^(?:[^<>@]+<[^<>\s@]+@[^<>\s@]+>|[^<>\s@]+@[^<>\s@]+)$/, 'use "Nome <email@dominio>" ou email@dominio')
+      .optional(),
+  ),
+
   LOG_LEVEL: z.enum(["debug", "info", "warn", "error", "silent"]).default("info"),
   API_DOCS_ENABLED: z.preprocess(emptyToUndefined, z.stringbool().default(false)),
 
   // Fase 6 — integração Mercado Pago (opcionais até lá).
   MERCADO_PAGO_ACCESS_TOKEN: z.preprocess(emptyToUndefined, z.string().optional()),
   MERCADO_PAGO_WEBHOOK_SECRET: z.preprocess(emptyToUndefined, z.string().optional()),
+}).superRefine((env, ctx) => {
+  if (env.SMTP_URL && !env.MAIL_FROM) {
+    ctx.addIssue({ code: "custom", path: ["MAIL_FROM"], message: "obrigatório quando SMTP_URL está definido" });
+  }
 });
 
 export type Env = z.output<typeof envSchema>;

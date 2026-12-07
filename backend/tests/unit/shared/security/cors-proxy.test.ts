@@ -71,4 +71,32 @@ describe("proxy (borda da API)", () => {
     const response = proxy(new NextRequest("http://localhost:4000/api/v1/docs"));
     expect(response.headers.get("content-security-policy")).toBeNull();
   });
+
+  it("CSRF: bloqueia POST de origem não autorizada com 403 CSRF_REJECTED", async () => {
+    const response = proxy(
+      new NextRequest("http://localhost:4000/api/v1/auth/logout", {
+        method: "POST",
+        headers: { origin: "https://evil.com", "sec-fetch-site": "cross-site" },
+      }),
+    );
+    expect(response.status).toBe(403);
+    expect(((await response.json()) as { error: { code: string } }).error.code).toBe("CSRF_REJECTED");
+  });
+
+  it("CSRF: deixa passar o frontend autorizado e os webhooks de provedores", () => {
+    const fromFrontend = proxy(
+      new NextRequest("http://localhost:4000/api/v1/auth/login", {
+        method: "POST",
+        headers: { origin: "http://localhost:3000", "sec-fetch-site": "same-site" },
+      }),
+    );
+    expect(fromFrontend.status).not.toBe(403);
+    const webhook = proxy(
+      new NextRequest("http://localhost:4000/api/v1/webhooks/mercado-pago", {
+        method: "POST",
+        headers: { origin: "https://evil.com", "sec-fetch-site": "cross-site" },
+      }),
+    );
+    expect(webhook.status).not.toBe(403);
+  });
 });

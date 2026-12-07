@@ -60,6 +60,14 @@ enum RoleScope {
   CUSTOMER
 }
 
+/// SIGNUP: cadastro (confirma o e-mail e define a senha). INVITATION: convite para
+/// a equipe de um tenant. PASSWORD_RESET: recuperação de senha.
+enum UserTokenPurpose {
+  SIGNUP
+  INVITATION
+  PASSWORD_RESET
+}
+
 enum MembershipStatus {
   INVITED
   ACTIVE
@@ -312,6 +320,7 @@ model User {
   email           String     @unique @db.VarChar(254)
   name            String     @db.VarChar(160)
   phone           String?    @db.VarChar(20)
+  /// Hash Argon2id (PHC). "!" = conta sem senha definida (cadastro ou convite pendente).
   passwordHash    String     @map("password_hash") @db.VarChar(255)
   status          UserStatus @default(ACTIVE)
   emailVerifiedAt DateTime?  @map("email_verified_at") @db.Timestamptz(3)
@@ -320,13 +329,13 @@ model User {
   updatedAt       DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
   deletedAt       DateTime?  @map("deleted_at") @db.Timestamptz(3)
 
-  sessions            Session[]
-  passwordResetTokens PasswordResetToken[]
-  memberships         Membership[]
-  customers           Customer[]
-  couriers            Courier[]
-  orderStatusChanges  OrderStatusHistory[]
-  auditLogs           AuditLog[]
+  sessions           Session[]
+  tokens             UserToken[]
+  memberships        Membership[]
+  customers          Customer[]
+  couriers           Courier[]
+  orderStatusChanges OrderStatusHistory[]
+  auditLogs          AuditLog[]
 
   @@map("users")
 }
@@ -350,18 +359,23 @@ model Session {
   @@map("sessions")
 }
 
-model PasswordResetToken {
-  id        String    @id @default(uuid(7)) @db.Uuid
-  userId    String    @map("user_id") @db.Uuid
-  tokenHash String    @unique @map("token_hash") @db.VarChar(64)
-  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
-  usedAt    DateTime? @map("used_at") @db.Timestamptz(3)
-  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+/// Token de uso único enviado por e-mail. O link carrega o token; aqui fica só o
+/// HMAC-SHA256. Todos os propósitos terminam com o titular do e-mail definindo a
+/// senha: assim a senha de uma conta nunca é escolhida por quem não controla o e-mail.
+model UserToken {
+  id        String           @id @default(uuid(7)) @db.Uuid
+  userId    String           @map("user_id") @db.Uuid
+  purpose   UserTokenPurpose
+  tokenHash String           @unique @map("token_hash") @db.VarChar(64)
+  expiresAt DateTime         @map("expires_at") @db.Timestamptz(3)
+  usedAt    DateTime?        @map("used_at") @db.Timestamptz(3)
+  createdAt DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  @@index([userId])
-  @@map("password_reset_tokens")
+  @@index([userId, purpose])
+  @@index([expiresAt])
+  @@map("user_tokens")
 }
 
 /// Sessão anônima do visitante (guest checkout). Cookie HttpOnly; aqui só o hash.

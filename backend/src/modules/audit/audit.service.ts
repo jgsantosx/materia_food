@@ -34,6 +34,20 @@ export const AuditAction = {
   MEMBERSHIP_UPDATED: "membership.updated",
   MEMBERSHIP_REVOKED: "membership.revoked",
   MEMBERSHIP_INVITATION_SENT: "membership.invitation_sent",
+  CATEGORY_CREATED: "category.created",
+  CATEGORY_UPDATED: "category.updated",
+  CATEGORY_DELETED: "category.deleted",
+  PRODUCT_CREATED: "product.created",
+  PRODUCT_UPDATED: "product.updated",
+  PRODUCT_DELETED: "product.deleted",
+  PRODUCT_AVAILABILITY_CHANGED: "product.availability_changed",
+  OPTION_GROUP_CREATED: "option_group.created",
+  OPTION_GROUP_UPDATED: "option_group.updated",
+  OPTION_GROUP_DELETED: "option_group.deleted",
+  OPTION_CREATED: "option.created",
+  OPTION_UPDATED: "option.updated",
+  OPTION_DELETED: "option.deleted",
+  OPTION_AVAILABILITY_CHANGED: "option.availability_changed",
 } as const;
 
 export type AuditAction = (typeof AuditAction)[keyof typeof AuditAction];
@@ -41,7 +55,7 @@ export type AuditAction = (typeof AuditAction)[keyof typeof AuditAction];
 export interface AuditEntry {
   actorUserId: string | null;
   action: AuditAction;
-  entityType: "user" | "session" | "tenant" | "store" | "membership";
+  entityType: "user" | "session" | "tenant" | "store" | "membership" | "category" | "product" | "option_group" | "option";
   entityId?: string | null;
   metadata?: Prisma.InputJsonObject;
   ipAddress?: string | null;

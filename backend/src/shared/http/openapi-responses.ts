@@ -9,6 +9,8 @@ export const errors = {
   conflict: { 409: { description: "Conflito (ex.: SLUG_TAKEN, DOCUMENT_TAKEN, MEMBER_ALREADY_EXISTS)." } },
   businessRule: { 422: { description: "Regra de negócio violada (código específico em `error.code`)." } },
   rateLimited: { 429: { description: "Muitas tentativas. Ver o cabeçalho Retry-After." } },
+  payloadTooLarge: { 413: { description: "Arquivo acima do limite (PAYLOAD_TOO_LARGE)." } },
+  unsupportedMediaType: { 415: { description: "Envie multipart/form-data (UNSUPPORTED_MEDIA_TYPE)." } },
 } satisfies Record<string, Record<number, RouteResponseDoc>>;
 
 /** Erros comuns a rotas autenticadas. */

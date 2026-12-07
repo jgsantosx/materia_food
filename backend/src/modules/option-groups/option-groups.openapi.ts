@@ -1,0 +1,150 @@
+import { storeParamsSchema } from "@/modules/stores/stores.schemas";
+import { dataEnvelope, type RouteDoc } from "@/shared/http/openapi";
+import { authenticatedErrors, errors } from "@/shared/http/openapi-responses";
+import { z } from "@/shared/validators/zod";
+
+import {
+  createOptionBodySchema,
+  createOptionGroupBodySchema,
+  optionAvailabilityBodySchema,
+  optionGroupParamsSchema,
+  optionGroupSchema,
+  optionParamsSchema,
+  productOptionSchema,
+  reorderOptionGroupsBodySchema,
+  reorderOptionsBodySchema,
+  updateOptionBodySchema,
+  updateOptionGroupBodySchema,
+} from "./option-groups.schemas";
+
+const tags = ["Catálogo"];
+const base = "/api/v1/stores/{storeId}/option-groups";
+const group = dataEnvelope(optionGroupSchema);
+const option = dataEnvelope(productOptionSchema);
+const manage = "Permissão `catalog.manage` (OWNER, MANAGER).";
+const writeErrors = { ...errors.validation, ...authenticatedErrors, ...errors.notFound, ...errors.businessRule };
+
+export const optionGroupRoutes: RouteDoc[] = [
+  {
+    method: "get",
+    path: base,
+    operationId: "listOptionGroups",
+    summary: "Listar grupos de adicionais",
+    description:
+      "Grupos reutilizáveis com suas opções e a quantidade de produtos que os usam. `isSatisfiable: false` indica um grupo obrigatório sem opções disponíveis suficientes (os produtos ficam indisponíveis no cardápio). Permissão `store.read`.",
+    tags,
+    security: "session",
+    request: { params: storeParamsSchema },
+    responses: { 200: { description: "Grupos.", schema: dataEnvelope(z.array(optionGroupSchema)) }, ...authenticatedErrors, ...errors.notFound },
+  },
+  {
+    method: "post",
+    path: base,
+    operationId: "createOptionGroup",
+    summary: "Criar grupo de adicionais",
+    description: `${manage} \`minSelections\` 0 = opcional, ≥ 1 = obrigatório; \`maxSelections\` = limite de escolhas (soma das quantidades). Limite de 500 grupos por loja.`,
+    tags,
+    security: "session",
+    request: { params: storeParamsSchema, body: createOptionGroupBodySchema },
+    responses: { 201: { description: "Criado.", schema: group }, ...writeErrors },
+  },
+  {
+    method: "put",
+    path: `${base}/order`,
+    operationId: "reorderOptionGroups",
+    summary: "Reordenar grupos (painel)",
+    description: `${manage} Ordem da lista no painel; no cardápio vale a ordem definida em cada produto.`,
+    tags,
+    security: "session",
+    request: { params: storeParamsSchema, body: reorderOptionGroupsBodySchema },
+    responses: { 200: { description: "Grupos na nova ordem.", schema: dataEnvelope(z.array(optionGroupSchema)) }, ...writeErrors },
+  },
+  {
+    method: "get",
+    path: `${base}/{groupId}`,
+    operationId: "getOptionGroup",
+    summary: "Detalhar grupo",
+    description: "Permissão `store.read`.",
+    tags,
+    security: "session",
+    request: { params: optionGroupParamsSchema },
+    responses: { 200: { description: "Grupo.", schema: group }, ...authenticatedErrors, ...errors.notFound },
+  },
+  {
+    method: "patch",
+    path: `${base}/{groupId}`,
+    operationId: "updateOptionGroup",
+    summary: "Editar grupo",
+    description: `${manage} O mínimo nunca pode passar do máximo (vale para o estado final).`,
+    tags,
+    security: "session",
+    request: { params: optionGroupParamsSchema, body: updateOptionGroupBodySchema },
+    responses: { 200: { description: "Atualizado.", schema: group }, ...writeErrors },
+  },
+  {
+    method: "delete",
+    path: `${base}/{groupId}`,
+    operationId: "deleteOptionGroup",
+    summary: "Excluir grupo",
+    description: `${manage} Exclusão lógica do grupo e das opções; o grupo é desvinculado de todos os produtos.`,
+    tags,
+    security: "session",
+    request: { params: optionGroupParamsSchema },
+    responses: { 204: { description: "Excluído." }, ...authenticatedErrors, ...errors.notFound },
+  },
+  {
+    method: "post",
+    path: `${base}/{groupId}/options`,
+    operationId: "createOption",
+    summary: "Criar opção",
+    description: `${manage} \`additionalPrice\` como string decimal; \`maxQuantity\` = quantas vezes a mesma opção pode ser escolhida. Limite de 100 opções por grupo.`,
+    tags,
+    security: "session",
+    request: { params: optionGroupParamsSchema, body: createOptionBodySchema },
+    responses: { 201: { description: "Criada.", schema: option }, ...writeErrors },
+  },
+  {
+    method: "put",
+    path: `${base}/{groupId}/options/order`,
+    operationId: "reorderOptions",
+    summary: "Reordenar opções",
+    description: `${manage} Lista completa de IDs das opções do grupo.`,
+    tags,
+    security: "session",
+    request: { params: optionGroupParamsSchema, body: reorderOptionsBodySchema },
+    responses: { 200: { description: "Grupo com as opções na nova ordem.", schema: group }, ...writeErrors },
+  },
+  {
+    method: "patch",
+    path: `${base}/{groupId}/options/{optionId}`,
+    operationId: "updateOption",
+    summary: "Editar opção",
+    description: `${manage} Mudança de preço fica na auditoria (de/para).`,
+    tags,
+    security: "session",
+    request: { params: optionParamsSchema, body: updateOptionBodySchema },
+    responses: { 200: { description: "Atualizada.", schema: option }, ...writeErrors },
+  },
+  {
+    method: "delete",
+    path: `${base}/{groupId}/options/{optionId}`,
+    operationId: "deleteOption",
+    summary: "Excluir opção",
+    description: `${manage} Exclusão lógica.`,
+    tags,
+    security: "session",
+    request: { params: optionParamsSchema },
+    responses: { 204: { description: "Excluída." }, ...authenticatedErrors, ...errors.notFound },
+  },
+  {
+    method: "patch",
+    path: `${base}/{groupId}/options/{optionId}/availability`,
+    operationId: "setOptionAvailability",
+    summary: "Esgotar/reativar opção",
+    description: "Permissão `catalog.availability.update` (OWNER, MANAGER, ATTENDANT, KITCHEN).",
+    tags,
+    security: "session",
+    request: { params: optionParamsSchema, body: optionAvailabilityBodySchema },
+    responses: { 200: { description: "Opção atualizada.", schema: option }, ...writeErrors },
+  },
+];

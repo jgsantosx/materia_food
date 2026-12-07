@@ -46,6 +46,9 @@ ENV NODE_ENV=production \
     HOSTNAME=0.0.0.0
 COPY --from=build --chown=node:node /app/.next/standalone ./
 COPY --from=build --chown=node:node /app/.next/static ./.next/static
+# Diretório das imagens enviadas (volume media_data). Criado aqui com dono "node"
+# para que o volume nomeado herde a permissão na primeira montagem.
+RUN mkdir -p /app/storage && chown node:node /app/storage
 USER node
 EXPOSE 4000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 \

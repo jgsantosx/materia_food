@@ -17,3 +17,12 @@ export async function fetchMe(): Promise<ApiResult<Me>> {
   }
   return apiRequest<Me>("/api/v1/me", { headers: { cookie } });
 }
+
+/** Chamada GET ao backend em nome do usuário logado (repassa o cookie). */
+export async function fetchAsUser<T>(path: string): Promise<ApiResult<T>> {
+  const cookie = (await headers()).get("cookie");
+  if (!cookie) {
+    return { ok: false, status: 401, error: { code: "UNAUTHENTICATED", message: "Entre para continuar.", requestId: "" } };
+  }
+  return apiRequest<T>(path, { headers: { cookie } });
+}

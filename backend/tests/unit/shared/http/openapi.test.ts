@@ -55,3 +55,51 @@ describe("buildOpenApiDocument", () => {
     expect(() => buildOpenApiDocument(info, [...healthRoutes, ...healthRoutes])).toThrow(/duplicada/);
   });
 });
+
+describe("cobertura da documentação", () => {
+  it("toda rota implementada em src/app/api/v1 está no OpenAPI (e vice-versa)", async () => {
+    const { readdir, readFile } = await import("node:fs/promises");
+    const path = await import("node:path");
+    const { openApiRoutes } = await import("@/config/openapi");
+
+    const apiRoot = path.resolve("src/app/api/v1");
+    const internal = new Set(["/api/v1/docs", "/api/v1/openapi.json"]);
+    const implemented = new Set<string>();
+    for (const file of await readdir(apiRoot, { recursive: true })) {
+      if (!file.endsWith("route.ts")) continue;
+      const routePath = `/api/v1/${path.dirname(file)}`
+        .replace(/\/\.$/, "")
+        .replace(/\[\.\.\.(\w+)\]/g, "{$1}")
+        .replace(/\[(\w+)\]/g, "{$1}");
+      if (internal.has(routePath)) continue;
+      const source = await readFile(path.join(apiRoot, file), "utf8");
+      for (const [, method] of source.matchAll(/export const (GET|POST|PUT|PATCH|DELETE)\b/g)) {
+        implemented.add(`${method?.toLowerCase()} ${routePath}`);
+      }
+    }
+    const documented = new Set(openApiRoutes.map((route) => `${route.method} ${route.path}`));
+    expect([...implemented].filter((route) => !documented.has(route)).sort()).toEqual([]);
+    expect([...documented].filter((route) => !implemented.has(route)).sort()).toEqual([]);
+  });
+
+  it("documenta upload multipart e resposta binária", () => {
+    const route: RouteDoc = {
+      method: "post",
+      path: "/upload",
+      operationId: "upload",
+      summary: "Upload",
+      tags: ["T"],
+      request: { upload: { fields: z.object({ altText: z.string().optional() }) } },
+      responses: { 200: { description: "Imagem", binary: "image/webp", headers: { ETag: "versão" } } },
+    };
+    const operation = buildOpenApiDocument(info, [route]).paths["/upload"]?.post as {
+      requestBody: { content: Record<string, { schema: { required: string[]; properties: Record<string, unknown> } }> };
+      responses: Record<string, { content: Record<string, unknown>; headers: Record<string, unknown> }>;
+    };
+    const multipart = operation.requestBody.content["multipart/form-data"];
+    expect(multipart?.schema.required).toEqual(["file"]);
+    expect(Object.keys(multipart?.schema.properties ?? {})).toEqual(["file", "altText"]);
+    expect(Object.keys(operation.responses["200"]?.content ?? {})).toEqual(["image/webp"]);
+    expect(operation.responses["200"]?.headers.ETag).toBeDefined();
+  });
+});

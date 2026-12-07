@@ -1,7 +1,7 @@
 import { dataEnvelope, type RouteDoc } from "@/shared/http/openapi";
 import { authenticatedErrors, errors } from "@/shared/http/openapi-responses";
 
-import { storeParamsSchema, storeSchema, updateStoreBodySchema } from "./stores.schemas";
+import { brandingParamsSchema, storeParamsSchema, storeSchema, updateStoreBodySchema } from "./stores.schemas";
 
 const tags = ["Lojas"];
 
@@ -35,5 +35,37 @@ export const storeRoutes: RouteDoc[] = [
       ...errors.conflict,
       ...errors.businessRule,
     },
+  },
+  {
+    method: "put",
+    path: "/api/v1/stores/{storeId}/branding/{image}",
+    operationId: "setStoreBrandingImage",
+    summary: "Enviar logo ou banner da loja",
+    description:
+      "Permissão `store.settings.manage`. `image` = `logo` (até 512 px) ou `banner` (até 1600 px). JPEG, PNG ou WebP até 8 MB, mínimo 200×200 px; convertido para WebP sem metadados.",
+    tags,
+    security: "session",
+    request: { params: brandingParamsSchema, upload: {} },
+    responses: {
+      200: { description: "Loja com a nova imagem.", schema: dataEnvelope(storeSchema) },
+      ...errors.validation,
+      ...authenticatedErrors,
+      ...errors.notFound,
+      ...errors.payloadTooLarge,
+      ...errors.unsupportedMediaType,
+      ...errors.businessRule,
+      ...errors.rateLimited,
+    },
+  },
+  {
+    method: "delete",
+    path: "/api/v1/stores/{storeId}/branding/{image}",
+    operationId: "removeStoreBrandingImage",
+    summary: "Remover logo ou banner",
+    description: "Permissão `store.settings.manage`.",
+    tags,
+    security: "session",
+    request: { params: brandingParamsSchema },
+    responses: { 200: { description: "Loja atualizada.", schema: dataEnvelope(storeSchema) }, ...authenticatedErrors, ...errors.notFound },
   },
 ];

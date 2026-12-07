@@ -1,4 +1,9 @@
+import { tmpdir } from "node:os";
+import path from "node:path";
+
 import { config } from "dotenv";
+
+export const TEST_STORAGE_DIR = path.join(tmpdir(), "fc-media-test");
 
 const TEST_DEFAULTS: Record<string, string> = {
   NODE_ENV: "test",
@@ -14,6 +19,8 @@ export function loadTestEnv(): void {
   const env = process.env as Record<string, string | undefined>;
   for (const [key, value] of Object.entries(TEST_DEFAULTS)) env[key] ??= value;
   env.NODE_ENV = "test";
+  // Imagens enviadas nos testes: diretório temporário próprio, limpo pelo global-setup.
+  env.STORAGE_DIR ??= TEST_STORAGE_DIR;
 
   for (const key of ["DATABASE_URL", "DATABASE_MIGRATION_URL"]) {
     const url = process.env[key];

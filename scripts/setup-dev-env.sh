@@ -62,6 +62,7 @@ AUTH_SECRET=${AUTH_SECRET}
 TRUSTED_PROXY_HOPS=1
 SMTP_URL=smtp://localhost:${MAILPIT_SMTP_HOST_PORT:-1025}
 MAIL_FROM=Food Commerce <nao-responda@foodcommerce.local>
+STORAGE_DIR=./storage
 LOG_LEVEL=debug
 API_DOCS_ENABLED=true
 ENV

@@ -56,10 +56,13 @@
 | D17 | **Cadastro de conta** (Fase 2) | Cadastro com senha + e-mail de confirmação depois | **Cadastro sem senha: nome + e-mail → link → a pessoa cria a senha.** Quem cadastra o e-mail de outra pessoa não consegue definir a senha dela (ataque de *pre-account takeover*), e a conta só autentica com o e-mail comprovado. O mesmo link serve para convite de equipe e recuperação de senha (`/definir-senha#token=…`). |
 | D18 | **E-mail transacional** (Fase 2) | API HTTP de um provedor específico (SES, Resend…) | **SMTP via `nodemailer`.** Cadastro, convites e recuperação de senha precisam de e-mail; SMTP funciona com qualquer provedor sem SDK proprietário. O `nodemailer` é a biblioteca SMTP de referência do Node, sem dependências nativas. Sem `SMTP_URL` o envio fica desligado e o boot avisa (`mail.disabled`). |
 | D19 | **E-mail em desenvolvimento** (Fase 2) | Enviar de verdade; logar o link no console | **Mailpit** só no `docker-compose.dev.yml`: captura todo e-mail (nada sai para a internet) e mostra a caixa de entrada em `http://localhost:8025`. Logar links no console vazaria tokens nos logs, o que a regra de logs proíbe. |
+| D20 | **Processamento de imagens** (Fase 3) | Guardar o arquivo enviado como veio; otimizador do Next na hora de exibir; serviço externo (Cloudinary, imgix) | **`sharp` 0.35 no backend: toda imagem é decodificada e regravada como WebP** (grande + miniatura `.sm.webp`), com rotação do EXIF aplicada e **todos os metadados removidos**. Motivos: o arquivo original pode trazer GPS/aparelho (LGPD) ou ser um "poliglota" imagem+HTML; WebP reduz muito o peso no celular; o formato é decidido pelos bytes, não pela extensão. O `sharp` já vinha instalado como dependência opcional do Next (mesmo binário pré-compilado, sem node-gyp); agora está declarado com versão exata. Serviço externo adicionaria custo e outro operador de dados. Verificado na imagem Alpine standalone. |
+| D21 | **Armazenamento de arquivos** (Fase 3) | S3/MinIO desde já; imagens no banco | **Disco local atrás da interface `StorageDriver`** (`src/lib/storage.ts`), volume Docker `media_data`, servido por `GET /api/v1/public/media/{chave}` com `Cache-Control: immutable` (cada imagem nova recebe chave nova). Uma VPS com uma instância não precisa de object storage; com várias instâncias ou CDN, entra um adaptador S3 sem mudar os módulos. Imagens no banco incham backups e o pool de conexões. |
+| D22 | **Cache do cardápio público** (Fase 3) | Sem cache; apagar a chave após cada escrita | **Cache do agregado do cardápio com invalidação por versão** (Redis; memória local sem Redis). O leitor lê a versão antes do banco e grava na chave daquela versão; cada escrita no catálogo incrementa a versão após o commit. Isso elimina a corrida "apaga e o leitor atrasado regrava o dado velho". Status da loja e pausa de pedidos ficam **fora** do cache (lidos a cada requisição). |
 
 ### Versões fixadas (dez/2026)
 
-Node 24 LTS (imagens Docker; mínimo 20.19 no desenvolvimento) · Next.js 16.5 · React 19 · TypeScript 6.0 · Prisma 7.10 (client sem engine Rust, driver adapter `pg` 8.23) · PostgreSQL 17 · Redis 8 · Zod 4 · Vitest 4 · Tailwind CSS 4 · `@node-rs/argon2` 2.2 · `nodemailer` 10.6 · Mailpit 1.34 (só dev).
+Node 24 LTS (imagens Docker; mínimo 20.19 no desenvolvimento) · Next.js 16.5 · React 19 · TypeScript 6.0 · Prisma 7.10 (client sem engine Rust, driver adapter `pg` 8.23) · PostgreSQL 17 · Redis 8 · Zod 4 · Vitest 4 · Tailwind CSS 4 · `@node-rs/argon2` 2.2 · `nodemailer` 10.6 · `sharp` 0.35 · Mailpit 1.34 (só dev).
 
 > O tag `latest` do CLI `prisma` aponta para um release candidate 8.0; fixamos a 7.10.1 estável.
 
@@ -88,10 +91,11 @@ food-commerce/
 │   │   ├── modules/                # domínios de negócio
 │   │   │   ├── health/
 │   │   │   ├── auth/  users/  tenants/  stores/
-│   │   │   ├── catalog/  categories/  products/  product-options/
+│   │   │   ├── catalog/  categories/  products/  option-groups/  media/
 │   │   │   ├── customers/  carts/  orders/  payments/
 │   │   │   ├── delivery/  kitchen/  coupons/  notifications/  reports/
 │   │   ├── shared/
+│   │   │   ├── cache/              # cache opcional (Redis ou memória), invalidação por versão
 │   │   │   ├── database/           # Prisma client, contexto de tenant, transações
 │   │   │   ├── errors/             # AppError + mapeamento (Zod, Prisma, desconhecido)
 │   │   │   ├── http/               # envelope de resposta, wrapper de rota, parsing, paginação, OpenAPI
@@ -100,7 +104,7 @@ food-commerce/
 │   │   │   ├── validators/         # schemas Zod reutilizáveis (uuid, telefone, CEP, dinheiro)
 │   │   │   └── utils/
 │   │   ├── config/                 # env (validado), registro do OpenAPI
-│   │   ├── lib/                    # clientes de infraestrutura (logger, redis)
+│   │   ├── lib/                    # clientes de infraestrutura (logger, redis, mailer, storage)
 │   │   ├── generated/prisma/       # client gerado (gitignored)
 │   │   ├── instrumentation.ts      # hook de boot do Next (delegação por runtime)
 │   │   ├── instrumentation-node.ts # validação de env no boot (runtime Node.js)
@@ -108,7 +112,7 @@ food-commerce/
 │   ├── tests/{unit,integration}/
 │   ├── Dockerfile  .env.example  prisma.config.ts  next.config.ts
 ├── frontend/
-│   ├── src/app/                    # rotas (loja, painel, plataforma, KDS)
+│   ├── src/app/                    # rotas: /loja/[slug] (cardápio público), /painel (+ /painel/lojas/[storeId]/cardapio), contas
 │   ├── src/styles/tokens.css       # design tokens centralizados
 │   ├── src/lib/api/                # cliente HTTP tipado da API
 │   ├── src/proxy.ts                # /api/* → backend (dev) + resolução de domínio
@@ -169,14 +173,15 @@ Regras:
 | `access` | Matriz RBAC no código (`permissions.ts`) + seed idempotente; `requireTenantAccess`, `requireStoreAccess`, `requirePlatformAccess` | 2 |
 | `users` | `GET/PATCH /me`: perfil e vínculos ativos (empresas, papéis, permissões, lojas visíveis) | 2 |
 | `tenants` | Onboarding (empresa + primeira loja + vínculo OWNER), leitura e edição da empresa | 2 |
-| `stores` | Criação de unidades, leitura e edição da loja (dados, slug, domínio, endereço, coordenadas, status). Tema, horários e pagamentos na Fase 5 | 2 / 5 |
+| `stores` | Criação de unidades, leitura e edição da loja (dados, slug, domínio, endereço, coordenadas, status); logo e banner (Fase 3). Tema, horários e pagamentos na Fase 5 | 2 / 3 / 5 |
 | `members` | Equipe: convite (conta nova ou existente), papel/loja, remoção, reenvio de convite, regra do último proprietário | 2 |
 | `audit` | Registro de operações sensíveis na mesma transação da operação; consulta por empresa e da plataforma | 2 |
 | `platform` | SUPER_ADMIN: listar/criar/suspender empresas, status de lojas, auditoria da plataforma | 2 |
-| `catalog` | Leitura pública do cardápio (agregado categorias + produtos + adicionais), cache | 3 |
-| `categories` | CRUD, ordenação, ativação | 3 |
-| `products` | CRUD, imagens, preço/promoção, disponibilidade, destaque, estoque opcional | 3 |
-| `product-options` | Grupos de adicionais reutilizáveis, opções, vínculo produto ↔ grupo, regras min/max | 3 |
+| `catalog` | Cardápio público (agregado categorias → produtos → adicionais, ETag), **regras de disponibilidade** (`availability.ts`, funções puras reutilizadas na Fase 4), limites por loja, ordenação por lista completa, cache versionado | 3 |
+| `categories` | CRUD, ordenação, ativação, imagem; exclusão só de categoria vazia | 3 |
+| `products` | CRUD, preço/promoção (Decimal), SKU único por loja, disponibilidade e estoque (equipe operacional), destaque/mais vendido, fotos (até 10, capa = primeira), vínculo com grupos de adicionais | 3 |
+| `option-groups` | Grupos de adicionais reutilizáveis (mínimo/máximo de escolhas), opções com preço adicional e quantidade máxima, esgotar/reativar opção | 3 |
+| `media` | Validação e conversão de imagens (`sharp`), chaves geradas pelo servidor, leitura pública | 3 |
 | `customers` | Clientes do tenant, endereços, identificação no guest checkout, anonimização (LGPD) | 4 |
 | `carts` | Carrinho de visitante (sessão guest) ou cliente, revalidação de preço/disponibilidade | 4 |
 | `orders` | Criação (idempotente), cálculo no servidor, snapshot, máquina de estados, histórico, acompanhamento por token | 4 |
@@ -394,7 +399,10 @@ Valores enviados pelo cliente são ignorados. O frontend envia apenas `productId
 | Datas | ISO-8601 UTC |
 | Idempotência | Header `Idempotency-Key` (obrigatório em `POST /orders` e na criação de pagamentos) |
 | Rastreamento | Header `x-request-id` (aceito do cliente se válido, ou gerado) em toda resposta e log |
-| Documentação | `GET /api/v1/openapi.json` (OpenAPI 3.1), `GET /api/v1/docs` (Swagger UI, desligável em produção) |
+| Uploads | `multipart/form-data` com um arquivo no campo `file` (+ campos de texto); 415 se não for multipart, 413 acima de 8 MB, 422 `INVALID_IMAGE` se o conteúdo não for JPEG/PNG/WebP válido |
+| Reordenação | `PUT .../order` com a **lista completa** de IDs na nova ordem (422 `ORDER_MISMATCH` se faltar, sobrar ou repetir) |
+| Cache HTTP | Padrão `no-store`. Cardápio público: `ETag` + `no-cache` (304 sem corpo). Imagens: `public, max-age=31536000, immutable` |
+| Documentação | `GET /api/v1/openapi.json` (OpenAPI 3.1), `GET /api/v1/docs` (Swagger UI, desligável em produção). Um teste garante que **toda rota implementada está documentada** e vice-versa |
 
 ---
 
@@ -417,8 +425,11 @@ Valores enviados pelo cliente são ignorados. O frontend envia apenas `productId
   | Links (inspecionar/definir senha) por IP | 30 a cada 15 min |
   | Troca de senha por usuário | 10 a cada 15 min |
   | Novas empresas por usuário · convites por empresa | 5 por dia · 50 por hora |
+  | Envio de imagens por loja | 200 por hora |
 
 - **IP do cliente:** `TRUSTED_PROXY_HOPS` (padrão 1) define quantos proxies confiáveis adicionam `X-Forwarded-For`; vale o N-ésimo IP a partir da direita. **Limitação conhecida até a Fase 7:** o Next só preenche o cabeçalho quando ele não vem, e o rewrite `/api/*` do frontend o repassa como recebido. Sem um proxy de borda que reescreva o `X-Forwarded-For` (o Caddy da Fase 7), um cliente com acesso direto às portas consegue forjar o IP e contornar os limites **por IP**. Os limites por conta/e-mail continuam valendo. Por isso o compose publica as portas só em `127.0.0.1`, e o backend não deve ser exposto diretamente.
+- **Uploads (Fase 3):** limite real de bytes no fluxo (não só no `Content-Length`); formato pela assinatura dos bytes **e** pelo decodificador; teto de 40 megapixels decodificados (bomba de descompressão); mínimo 200×200 px; imagem sempre regravada em WebP sem metadados; nome e `Content-Type` enviados são ignorados; a chave do arquivo é um UUID gerado pelo servidor e a rota pública só aceita chaves no formato exato (`stores/{uuid}/{products|categories|branding}/{uuid}(.sm).webp`), servidas com `Content-Security-Policy: default-src 'none'; sandbox`. O arquivo é gravado antes da transação e apagado se ela falhar; a imagem anterior só é apagada depois do commit. CSRF vale para multipart (mesma checagem de origem).
+- **Cardápio público:** o tenant vem do slug resolvido no servidor; lojas em rascunho, desativadas ou de empresa suspensa respondem 404; SKU, estoque, posições e itens excluídos nunca saem na resposta. Os preços exibidos são informativos: o pedido (Fase 4) recalcula tudo no servidor.
 - **Cabeçalhos:** `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, CSP restritiva nas respostas da API, HSTS em produção.
 - **Logs:** JSON estruturado, redação automática (`password`, `token`, `authorization`, `cookie`, `secret`, `cpf`, `card`...), sem corpo de requisição. Telefone e endereço não são logados.
 - **Segredos:** só em variáveis de ambiente, validadas no boot (o processo não sobe com configuração inválida).
@@ -428,7 +439,7 @@ Valores enviados pelo cliente são ignorados. O frontend envia apenas `productId
 
 ## 15. Infraestrutura
 
-- `docker-compose.yml`: `postgres` (volume `postgres_data`), `redis` (AOF, volume `redis_data`), `migrate` (job one-shot: `prisma migrate deploy` + `prisma db seed`; também executa `npm run admin:create`), `backend`, `frontend`. Health checks em todos; o backend só sobe depois que a migration termina com sucesso. Banco e Redis **não publicam portas** na stack completa.
+- `docker-compose.yml`: `postgres` (volume `postgres_data`), `redis` (AOF, volume `redis_data`), volume `media_data` (imagens enviadas, montado no backend em `/app/storage`; **entra no backup junto com o banco**), `migrate` (job one-shot: `prisma migrate deploy` + `prisma db seed`; também executa `npm run admin:create`), `backend`, `frontend`. Health checks em todos; o backend só sobe depois que a migration termina com sucesso. Banco e Redis **não publicam portas** na stack completa.
 - `docker-compose.dev.yml`: publica Postgres (`127.0.0.1:5433`) e Redis (`127.0.0.1:6379`) para rodar backend/frontend com hot reload no host, cria o banco `_test` e adiciona o **Mailpit** (caixa de entrada em `127.0.0.1:8025`, SMTP em `127.0.0.1:1025`). O `scripts/setup-dev-env.sh` grava `COMPOSE_FILE=docker-compose.yml:docker-compose.dev.yml` no `.env` de dev, para que qualquer `docker compose …` aplique o override. Sem ele, um `docker compose run` recriaria o Postgres sem a porta publicada.
 - Imagens: multi-stage, `output: "standalone"`, usuário não-root, `NODE_ENV=production`.
 - Produção (Fase 7): `docker-compose.prod.yml` com Caddy, limites de recursos, `restart: unless-stopped`, backup do Postgres (`pg_dump` agendado, fora do container), monitoramento.
@@ -449,6 +460,8 @@ Valores enviados pelo cliente são ignorados. O frontend envia apenas `productId
 > Texto âmbar sobre creme não passa no contraste AA; o âmbar é cor de **superfície**, não de texto.
 
 **Tema por loja:** a loja define `primary`, `primaryForeground`, `accent`, `background`, `surface`, `foreground` e `radius` (`store_settings.theme`, validado por Zod). O frontend injeta essas variáveis CSS **só no wrapper da loja virtual** (`[data-scope="storefront"]`); os painéis usam sempre a identidade institucional. O tema é validado no backend (formato e contraste mínimo do par primary/primaryForeground).
+
+**Imagens no frontend:** o backend já entrega WebP em dois tamanhos, então a loja usa `<img srcset>` (miniatura 480w / grande 1280w, `loading="lazy"`, `fetchpriority="high"` só na primeira dobra) em vez do otimizador do Next, que processaria tudo de novo.
 
 **Experiências:** (1) loja virtual mobile-first; (2) painel do estabelecimento; (3) painel SaaS; (4) KDS operacional (tela cheia, fonte grande, alto contraste).
 
@@ -476,6 +489,17 @@ Fatos verificados na implementação que influenciam as próximas fases:
 - **E-mail após o commit.** Convites e avisos são enviados só depois que a transação confirma (o service devolve uma função `notify`), em segundo plano (`runInBackground`). Uma falha de SMTP é logada (`job.failed`) e não desfaz a operação; o convite pode ser reenviado.
 - **Telas de conta do frontend** chamam a API na mesma origem (`/api/v1/...`) a partir do navegador, e não por Server Actions: assim o cookie é first-party, a checagem CSRF reconhece a origem e o rate limit vê o IP do usuário, não o do servidor do frontend. O `/painel` é renderizado no servidor repassando o cookie para `GET /me`; a autorização de cada ação continua no backend.
 
+## 17.2 Notas de implementação (Fase 3)
+
+- **Disponibilidade calculada no servidor** (`modules/catalog/availability.ts`): produto pedível = marcado disponível **e** com estoque (quando controlado) **e** todos os grupos obrigatórios ativos atendíveis (soma de `maxQuantity` das opções disponíveis ≥ mínimo). Grupo desativado não é oferecido e não bloqueia. O painel mostra `isSatisfiable` no grupo para explicar por que um produto aparece esgotado. A Fase 4 deve usar as mesmas funções ao validar o carrinho.
+- **Semântica de `maxSelections`:** limite da **soma das quantidades** escolhidas no grupo; `maxQuantity` da opção é quantas vezes a mesma opção pode entrar (ex.: 2× bacon).
+- **Exclusão lógica** em categorias, produtos, grupos e opções (pedidos antigos referenciam esses IDs). Produto excluído libera o SKU, perde as fotos (arquivos apagados) e os vínculos com grupos. Grupo excluído é desvinculado de todos os produtos. Categoria só é excluída vazia (409 `CATEGORY_NOT_EMPTY`).
+- **Invalidação do cache:** toda escrita do catálogo (inclusive esgotar/reativar) sobe a versão **depois** do commit. **A Fase 4 precisa invalidar também ao baixar estoque num pedido.** Sem Redis, o cache é por processo (TTL máximo de 60 s): com mais de uma instância sem Redis, outra instância pode mostrar o cardápio anterior por até 60 s; com Redis, a invalidação vale para todas.
+- **Arquivos órfãos:** se o processo cair entre gravar a imagem e confirmar a transação, sobra um arquivo sem referência (inofensivo: chave aleatória, nunca listada). Uma rotina de limpeza entra junto com os jobs da Fase 5.
+- **Dimensões das imagens** não são guardadas no banco (o schema v1 não tem colunas para isso); a loja usa caixas com proporção fixa (`aspect-ratio`) para não haver salto de layout.
+- **Logo e banner** foram antecipados para esta fase (usam o mesmo pipeline de imagens e aparecem no cardápio). A edição do **tema** (cores) continua na Fase 5; até lá a loja usa a identidade padrão.
+- **Endpoint público sem rate limit próprio:** o cache e o ETag absorvem leituras repetidas; limites por IP na borda entram com o Caddy (Fase 7), quando o IP do cliente passa a ser confiável.
+
 ---
 
 ## 18. Roadmap por fases
@@ -484,7 +508,7 @@ Fatos verificados na implementação que influenciam as próximas fases:
 |---|---|---|
 | **1. Fundação** | Estrutura, Docker, Postgres com papéis owner/app, Prisma 7 + **schema completo v1** + migration inicial com CHECKs, env validado, logger, erros padronizados, envelope HTTP, paginação, CORS/request-id/cabeçalhos, health/readiness, OpenAPI, frontend com tokens + página de status consumindo a API | `docker compose up` saudável; testes unitários e de integração (FKs compostas, CHECKs, privilégios do `food_app`) verdes; `typecheck` e `lint` limpos |
 | **2. Multi-tenant + Auth** | Seed de papéis/permissões, RLS, `TenantScope`, cadastro/login/logout/sessões/recuperação de senha, rate limit, CSRF, RBAC, CRUD de tenants/lojas/membros, auditoria | Suíte de isolamento + autorização verde |
-| **3. Catálogo** | Categorias, produtos, imagens, grupos de adicionais reutilizáveis, disponibilidade, cardápio público com cache | CRUD + regras min/max + isolamento |
+| **3. Catálogo** | Categorias, produtos, imagens (WebP, sem metadados), grupos de adicionais reutilizáveis, disponibilidade calculada no servidor, logo/banner, cardápio público com cache versionado e ETag, painel de cardápio e página pública da loja | CRUD + regras min/max + isolamento + autorização + cache + uploads hostis |
 | **4. Clientes e pedidos** | Guest session, clientes/endereços, carrinho, checkout idempotente, cálculo, snapshot, máquina de estados, acompanhamento por token, pagamento presencial | Cálculo, idempotência e concorrência testados |
 | **5. Operação** | Configuração da loja, horários, KDS (SSE), entregas (bairro/raio), entregadores, cupons | Fluxo completo de pedido até a entrega |
 | **6. Pagamentos** | Gateways, Mercado Pago (Pix/cartão), webhooks idempotentes, reembolso | Webhooks assinados, repetidos e fora de ordem testados |

@@ -10,7 +10,10 @@ export type BrowserApiResult<T> =
   | { ok: true; status: number; data: T }
   | { ok: false; status: number; error: ApiErrorPayload };
 
-export async function apiFetch<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<BrowserApiResult<T>> {
+export async function apiFetch<T>(
+  path: string,
+  init: { method?: string; body?: unknown; form?: FormData } = {},
+): Promise<BrowserApiResult<T>> {
   let response: Response;
   try {
     response = await fetch(path, {
@@ -20,7 +23,8 @@ export async function apiFetch<T>(path: string, init: { method?: string; body?: 
         Accept: "application/json",
         ...(init.body !== undefined ? { "Content-Type": "application/json" } : {}),
       },
-      body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+      // FormData: o navegador define o Content-Type multipart com o boundary.
+      body: init.form ?? (init.body !== undefined ? JSON.stringify(init.body) : undefined),
     });
   } catch {
     return { ok: false, status: 0, error: { code: "NETWORK_ERROR", message: "Sem conexão. Verifique sua internet e tente novamente.", requestId: "" } };

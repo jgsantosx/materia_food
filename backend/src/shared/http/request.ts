@@ -40,7 +40,7 @@ export async function parseJsonBody<S extends z.ZodType>(
     throw payloadTooLarge(maxBytes);
   }
 
-  const raw = await readBodyWithLimit(request, maxBytes);
+  const raw = new TextDecoder("utf-8", { fatal: false }).decode(await readBodyWithLimit(request, maxBytes));
   if (raw.trim() === "") {
     throw new AppError(400, ErrorCode.INVALID_JSON, "O corpo da requisição está vazio.");
   }
@@ -78,8 +78,8 @@ function payloadTooLarge(maxBytes: number): AppError {
   return new AppError(413, ErrorCode.PAYLOAD_TOO_LARGE, `O corpo da requisição excede ${maxBytes} bytes.`);
 }
 
-async function readBodyWithLimit(request: Request, maxBytes: number): Promise<string> {
-  if (!request.body) return "";
+async function readBodyWithLimit(request: Request, maxBytes: number): Promise<Buffer> {
+  if (!request.body) return Buffer.alloc(0);
   const reader = (request.body as ReadableStream<Uint8Array>).getReader();
   const chunks: Uint8Array[] = [];
   let received = 0;
@@ -93,5 +93,69 @@ async function readBodyWithLimit(request: Request, maxBytes: number): Promise<st
     }
     chunks.push(value);
   }
-  return new TextDecoder("utf-8", { fatal: false }).decode(Buffer.concat(chunks));
+  return Buffer.concat(chunks);
+}
+
+export interface FileUpload {
+  /** Conteúdo do arquivo (campo `file`). */
+  data: Buffer;
+  /** Demais campos de texto do formulário. */
+  fields: Record<string, string>;
+}
+
+/**
+ * Lê um upload multipart/form-data com UM arquivo no campo `file`, com o mesmo
+ * limite real de bytes do JSON (Content-Length e fluxo). O nome e o tipo
+ * declarados pelo cliente são ignorados: quem decide o formato é o conteúdo.
+ * CSRF: multipart é um tipo "simples" para o navegador, mas a verificação de
+ * Origin/Sec-Fetch-Site da borda (src/proxy.ts) vale para qualquer POST/PUT.
+ */
+export async function parseFileUpload(request: Request, options: { maxFileBytes: number }): Promise<FileUpload> {
+  const contentType = request.headers.get("content-type") ?? "";
+  if (!/^multipart\/form-data;\s*boundary=/i.test(contentType)) {
+    throw new AppError(415, ErrorCode.UNSUPPORTED_MEDIA_TYPE, "Envie o arquivo como multipart/form-data (campo \"file\").");
+  }
+  // Margem para os cabeçalhos do multipart e campos de texto.
+  const maxBytes = options.maxFileBytes + 64 * 1024;
+  const declaredLength = Number(request.headers.get("content-length"));
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    throw fileTooLarge(options.maxFileBytes);
+  }
+
+  let raw: Buffer;
+  try {
+    raw = await readBodyWithLimit(request, maxBytes);
+  } catch (error) {
+    if (error instanceof AppError && error.status === 413) throw fileTooLarge(options.maxFileBytes);
+    throw error;
+  }
+
+  let form: FormData;
+  try {
+    form = await new Response(new Uint8Array(raw), { headers: { "content-type": contentType } }).formData();
+  } catch {
+    throw new ValidationError("Formulário multipart inválido.", [{ location: "body", message: "não foi possível ler o formulário" }]);
+  }
+
+  const file = form.get("file");
+  if (!(file instanceof Blob) || file.size === 0) {
+    throw new ValidationError("Dados inválidos.", [{ location: "body", path: "file", message: "envie um arquivo no campo \"file\"" }]);
+  }
+  if (file.size > options.maxFileBytes) throw fileTooLarge(options.maxFileBytes);
+
+  const fields: Record<string, string> = {};
+  for (const [key, value] of form.entries()) {
+    if (key !== "file" && typeof value === "string") fields[key] = value;
+  }
+  return { data: Buffer.from(await file.arrayBuffer()), fields };
+}
+
+/** Valida campos de texto de um formulário multipart. */
+export function parseFormFields<S extends z.ZodType>(fields: Record<string, string>, schema: S): z.output<S> {
+  return validate(schema, fields, "body");
+}
+
+function fileTooLarge(maxFileBytes: number): AppError {
+  const megabytes = Math.floor(maxFileBytes / (1024 * 1024));
+  return new AppError(413, ErrorCode.PAYLOAD_TOO_LARGE, `O arquivo excede o limite de ${megabytes} MB.`);
 }

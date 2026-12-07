@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { BrandMark } from "@/components/brand-mark";
@@ -114,7 +115,17 @@ export default async function PanelPage() {
                       <p className="font-semibold">{store.name}</p>
                       <p className="font-mono text-xs text-muted-foreground">{store.slug}</p>
                     </div>
-                    <StatusBadge tone={storeStatus[store.status].tone}>{storeStatus[store.status].label}</StatusBadge>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <StatusBadge tone={storeStatus[store.status].tone}>{storeStatus[store.status].label}</StatusBadge>
+                      {membership.permissions.includes("store.read") ? (
+                        <Link
+                          href={`/painel/lojas/${store.id}/cardapio`}
+                          className="inline-flex min-h-11 items-center rounded-control bg-primary px-4 text-sm font-semibold text-primary-foreground hover:bg-primary-hover"
+                        >
+                          Cardápio
+                        </Link>
+                      ) : null}
+                    </div>
                   </li>
                 ))}
               </ul>
@@ -124,7 +135,7 @@ export default async function PanelPage() {
       })}
 
       <footer className="mt-auto text-center text-xs text-muted-foreground">
-        Cardápio, pedidos, KDS e configurações da loja serão liberados nas próximas fases.
+        Pedidos, KDS e configurações completas da loja serão liberados nas próximas fases.
       </footer>
     </div>
   );

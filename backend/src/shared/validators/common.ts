@@ -153,6 +153,28 @@ export function coordinateSchema(max: 90 | 180) {
     .refine((value) => Math.abs(Number(value)) <= max, `deve estar entre -${max} e ${max}`);
 }
 
+/**
+ * Valor monetário como STRING decimal ("29.90"), nunca número: JSON numérico
+ * vira float no parse. Até 10 dígitos inteiros e 2 casas. Saída normalizada
+ * com 2 casas, pronta para Prisma.Decimal.
+ */
+export const moneySchema = z
+  .string()
+  .trim()
+  .regex(/^\d{1,10}(?:[.,]\d{1,2})?$/, 'use o formato "29.90" (até 2 casas decimais)')
+  .transform((value) => {
+    const [integer = "0", fraction = ""] = value.replace(",", ".").split(".");
+    return `${BigInt(integer).toString()}.${fraction.padEnd(2, "0")}`;
+  })
+  .meta({ type: "string", example: "29.90", description: "Valor em reais como string decimal" });
+
+/** Compara dois valores já normalizados por moneySchema (sem float). */
+export function compareMoney(a: string, b: string): number {
+  const toCents = (value: string) => BigInt(value.replace(".", ""));
+  const diff = toCents(a) - toCents(b);
+  return diff === 0n ? 0 : diff > 0n ? 1 : -1;
+}
+
 /** Texto livre opcional: string vazia vira null (limpa o campo). */
 export function optionalText(max: number) {
   return z

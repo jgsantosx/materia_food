@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 
 import {
   brDocumentSchema,
+  compareMoney,
   coordinateSchema,
   emailSchema,
   hostnameSchema,
   isValidCnpj,
   isValidCpf,
+  moneySchema,
   optionalText,
   passwordSchema,
   phoneSchema,
@@ -92,5 +94,27 @@ describe("campos de cadastro", () => {
     expect(schema.parse(" ok ")).toBe("ok");
     expect(schema.parse(null)).toBeNull();
     expect(schema.safeParse("x".repeat(11)).success).toBe(false);
+  });
+});
+
+describe("valores monetários (string decimal, nunca float)", () => {
+  it("normaliza para 2 casas e aceita vírgula", () => {
+    expect(moneySchema.parse("29.9")).toBe("29.90");
+    expect(moneySchema.parse("29,90")).toBe("29.90");
+    expect(moneySchema.parse(" 0 ")).toBe("0.00");
+    expect(moneySchema.parse("007.5")).toBe("7.50");
+    expect(moneySchema.parse("9999999999.99")).toBe("9999999999.99");
+  });
+
+  it("recusa números JSON, negativos, mais de 2 casas e formatos ambíguos", () => {
+    for (const value of [29.9, "-1", "1.999", "1.000,00", "1e3", "", "abc", "12345678901"]) {
+      expect(moneySchema.safeParse(value).success, String(value)).toBe(false);
+    }
+  });
+
+  it("compara em centavos inteiros", () => {
+    expect(compareMoney("0.10", "0.20")).toBe(-1);
+    expect(compareMoney("10.00", "9.99")).toBe(1);
+    expect(compareMoney("0.30", "0.30")).toBe(0);
   });
 });

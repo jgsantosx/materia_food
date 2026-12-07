@@ -67,6 +67,12 @@ export const envSchema = z.object({
    */
   TRUSTED_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(1),
 
+  /**
+   * Diretório das imagens enviadas (produtos, categorias). No Docker é um volume
+   * (`media_data`). Relativo ao diretório de trabalho do processo.
+   */
+  STORAGE_DIR: z.string().trim().min(1).default("./storage"),
+
   // E-mail transacional (cadastro, convites, recuperação de senha). Sem SMTP_URL,
   // nenhum e-mail é enviado e o boot registra o aviso `mail.disabled`.
   SMTP_URL: z.preprocess(

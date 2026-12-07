@@ -1,4 +1,8 @@
 import { authRoutes } from "@/modules/auth/auth.openapi";
+import { publicCatalogRoutes } from "@/modules/catalog/catalog.openapi";
+import { categoryRoutes } from "@/modules/categories/categories.openapi";
+import { optionGroupRoutes } from "@/modules/option-groups/option-groups.openapi";
+import { productRoutes } from "@/modules/products/products.openapi";
 import { sessionCookieName } from "@/modules/auth/session-cookie";
 import { healthRoutes } from "@/modules/health/health.openapi";
 import { memberRoutes } from "@/modules/members/members.openapi";
@@ -18,6 +22,10 @@ export const openApiRoutes: readonly RouteDoc[] = [
   ...tenantRoutes,
   ...storeRoutes,
   ...memberRoutes,
+  ...categoryRoutes,
+  ...productRoutes,
+  ...optionGroupRoutes,
+  ...publicCatalogRoutes,
   ...platformRoutes,
 ];
 
@@ -39,6 +47,8 @@ export function getOpenApiDocument() {
         { name: "Empresas", description: "Empresa (tenant) do usuário" },
         { name: "Lojas", description: "Lojas/unidades da empresa" },
         { name: "Equipe", description: "Membros e convites" },
+        { name: "Catálogo", description: "Categorias, produtos, fotos e grupos de adicionais da loja" },
+        { name: "Cardápio público", description: "Leitura pública do cardápio e das imagens (sem login)" },
         { name: "Auditoria", description: "Trilha de operações relevantes" },
         { name: "Plataforma", description: "Administração SaaS (SUPER_ADMIN)" },
       ],

@@ -11,6 +11,8 @@ type RouteHandler = (request: NextRequest, context: { params: Promise<never> }) 
 
 export interface CallOptions {
   body?: unknown;
+  /** Corpo multipart/form-data (uploads); o boundary é definido pelo próprio Request. */
+  form?: FormData;
   cookie?: string | null;
   params?: Record<string, string>;
   query?: Record<string, string>;
@@ -27,6 +29,8 @@ export interface CallResult {
   sessionCookie: string | null;
   /** A resposta mandou apagar o cookie de sessão. */
   clearedCookie: boolean;
+  /** Corpo bruto (respostas binárias, ex.: imagens). */
+  bytes: Buffer;
 }
 
 export const TEST_IP = "203.0.113.10";
@@ -44,12 +48,15 @@ export async function call(handler: unknown, method: string, path: string, optio
     method,
     headers,
     ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+    ...(options.form !== undefined ? { body: options.form } : {}),
   });
   const response = await (handler as RouteHandler)(request, {
     params: Promise.resolve(options.params ?? {}) as Promise<never>,
   });
 
-  const text = await response.text();
+  const bytes = Buffer.from(await response.arrayBuffer());
+  const isJson = (response.headers.get("content-type") ?? "").includes("json");
+  const text = isJson ? bytes.toString("utf8") : "";
   const setCookie = response.headers.get("set-cookie") ?? "";
   const match = /(?:^|,\s*)(fc_session=([^;]*))/.exec(setCookie);
   return {
@@ -58,6 +65,7 @@ export async function call(handler: unknown, method: string, path: string, optio
     headers: response.headers,
     sessionCookie: match && match[2] ? match[1] ?? null : null,
     clearedCookie: Boolean(match && match[2] === "" && /Max-Age=0/.test(setCookie)),
+    bytes,
   };
 }
 

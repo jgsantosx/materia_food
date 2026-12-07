@@ -77,3 +77,148 @@ export interface TokenInfo {
   name: string;
   expiresAt: string;
 }
+
+// --- Loja e catálogo (Fase 3) -------------------------------------------------
+
+export interface StoreDetails {
+  id: string;
+  tenantId: string;
+  name: string;
+  slug: string;
+  status: StoreStatus;
+  description: string | null;
+  logoUrl: string | null;
+  bannerUrl: string | null;
+}
+
+/** Valores monetários chegam como string decimal ("29.90"); nunca converter para float. */
+export type Money = string;
+
+export interface Category {
+  id: string;
+  storeId: string;
+  name: string;
+  description: string | null;
+  imageUrl: string | null;
+  thumbnailUrl: string | null;
+  position: number;
+  isActive: boolean;
+  productsCount: number;
+}
+
+export interface ProductImage {
+  id: string;
+  url: string;
+  thumbnailUrl: string;
+  altText: string | null;
+  position: number;
+}
+
+export interface Product {
+  id: string;
+  storeId: string;
+  categoryId: string;
+  name: string;
+  description: string | null;
+  price: Money;
+  promotionalPrice: Money | null;
+  sku: string | null;
+  isAvailable: boolean;
+  inStock: boolean;
+  isFeatured: boolean;
+  isBestSeller: boolean;
+  preparationTimeMinutes: number | null;
+  trackStock: boolean;
+  stockQuantity: number | null;
+  position: number;
+  images: ProductImage[];
+  optionGroups: Array<{ id: string; name: string; minSelections: number; maxSelections: number; isActive: boolean }>;
+}
+
+export interface ProductOption {
+  id: string;
+  optionGroupId: string;
+  name: string;
+  description: string | null;
+  additionalPrice: Money;
+  maxQuantity: number;
+  isAvailable: boolean;
+  position: number;
+}
+
+export interface OptionGroup {
+  id: string;
+  name: string;
+  description: string | null;
+  minSelections: number;
+  maxSelections: number;
+  isRequired: boolean;
+  isActive: boolean;
+  isSatisfiable: boolean;
+  position: number;
+  productsCount: number;
+  options: ProductOption[];
+}
+
+export interface PublicOption {
+  id: string;
+  name: string;
+  description: string | null;
+  additionalPrice: Money;
+  maxQuantity: number;
+  isAvailable: boolean;
+}
+
+export interface PublicOptionGroup {
+  id: string;
+  name: string;
+  description: string | null;
+  minSelections: number;
+  maxSelections: number;
+  isRequired: boolean;
+  options: PublicOption[];
+}
+
+export interface PublicProduct {
+  id: string;
+  name: string;
+  description: string | null;
+  price: Money;
+  promotionalPrice: Money | null;
+  images: Array<{ url: string; thumbnailUrl: string; altText: string | null }>;
+  isAvailable: boolean;
+  isFeatured: boolean;
+  isBestSeller: boolean;
+  preparationTimeMinutes: number | null;
+  optionGroups: PublicOptionGroup[];
+}
+
+export interface PublicCategory {
+  id: string;
+  name: string;
+  description: string | null;
+  imageUrl: string | null;
+  thumbnailUrl: string | null;
+  products: PublicProduct[];
+}
+
+export interface PublicMenu {
+  store: {
+    id: string;
+    slug: string;
+    name: string;
+    description: string | null;
+    logoUrl: string | null;
+    bannerUrl: string | null;
+    phone: string | null;
+    whatsappNumber: string | null;
+    address: { street: string | null; number: string | null; complement: string | null; district: string | null; city: string | null; state: string | null };
+    status: "ACTIVE" | "PAUSED";
+    isAcceptingOrders: boolean;
+    acceptsDelivery: boolean;
+    acceptsPickup: boolean;
+    minimumOrderAmount: Money;
+    defaultPreparationMinutes: number;
+  };
+  categories: PublicCategory[];
+}

@@ -16,6 +16,10 @@ export interface RouteResponseDoc {
   description: string;
   /** Corpo completo da resposta (use dataEnvelope/pageEnvelope para sucesso). */
   schema?: z.ZodType;
+  /** Resposta binária (ex.: "image/webp") em vez de JSON. */
+  binary?: string;
+  /** Cabeçalhos relevantes da resposta (nome → descrição). */
+  headers?: Record<string, string>;
 }
 
 export interface RouteDoc {
@@ -33,6 +37,8 @@ export interface RouteDoc {
     query?: ZodObjectSchema;
     headers?: ZodObjectSchema;
     body?: z.ZodType;
+    /** Upload multipart/form-data: campo binário "file" + campos de texto deste schema. */
+    upload?: { fields?: ZodObjectSchema; description?: string };
   };
   responses: Record<number, RouteResponseDoc>;
 }
@@ -105,10 +111,44 @@ function toResponse(status: number, response: RouteResponseDoc) {
       content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } },
     };
   }
-  if (!response.schema) return { description: response.description };
+  const headers = response.headers
+    ? {
+        headers: Object.fromEntries(
+          Object.entries(response.headers).map(([name, description]) => [name, { description, schema: { type: "string" } }]),
+        ),
+      }
+    : {};
+  if (response.binary) {
+    return {
+      description: response.description,
+      ...headers,
+      content: { [response.binary]: { schema: { type: "string", format: "binary" } } },
+    };
+  }
+  if (!response.schema) return { description: response.description, ...headers };
   return {
     description: response.description,
+    ...headers,
     content: { "application/json": { schema: toJsonSchema(response.schema, "output") } },
+  };
+}
+
+function toUploadBody(upload: NonNullable<NonNullable<RouteDoc["request"]>["upload"]>) {
+  const fields = upload.fields
+    ? (toJsonSchema(upload.fields, "input") as { properties?: Record<string, JsonSchema> }).properties ?? {}
+    : {};
+  return {
+    required: true,
+    ...(upload.description ? { description: upload.description } : {}),
+    content: {
+      "multipart/form-data": {
+        schema: {
+          type: "object",
+          required: ["file"],
+          properties: { file: { type: "string", format: "binary" }, ...fields },
+        },
+      },
+    },
   };
 }
 
@@ -136,6 +176,7 @@ export function buildOpenApiDocument(info: OpenApiInfo, routes: readonly RouteDo
             },
           }
         : {}),
+      ...(route.request?.upload ? { requestBody: toUploadBody(route.request.upload) } : {}),
       responses: Object.fromEntries(
         Object.entries(route.responses).map(([status, response]) => [status, toResponse(Number(status), response)]),
       ),

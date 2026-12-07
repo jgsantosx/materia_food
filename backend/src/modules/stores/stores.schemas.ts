@@ -13,6 +13,8 @@ import {
 import { z } from "@/shared/validators/zod";
 
 export const storeParamsSchema = z.object({ storeId: uuidSchema });
+export const brandingParamsSchema = storeParamsSchema.extend({ image: z.enum(["logo", "banner"]) });
+export const publicStoreParamsSchema = z.object({ slug: slugSchema });
 
 const storeNameSchema = z.string().trim().min(2).max(160).meta({ example: "Hamburgueria do Zé — Centro" });
 

@@ -89,6 +89,10 @@ services:
       MAIL_FROM: ${MAIL_FROM:-}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       API_DOCS_ENABLED: ${API_DOCS_ENABLED:-false}
+      # Imagens do catálogo (fotos, logo, banner) — persistidas no volume media_data.
+      STORAGE_DIR: /app/storage
+    volumes:
+      - media_data:/app/storage
     depends_on:
       postgres:
         condition: service_healthy
@@ -122,3 +126,5 @@ networks:
 volumes:
   postgres_data:
   redis_data:
+  # Imagens enviadas pelos estabelecimentos. Entra no backup junto com o banco.
+  media_data:

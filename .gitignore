@@ -18,6 +18,9 @@ backend/src/generated/
 !.env.example
 !.env.test.example
 
+# Imagens enviadas em desenvolvimento (STORAGE_DIR local)
+backend/storage/
+
 # Testes / cobertura
 coverage/
 

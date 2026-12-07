@@ -14,8 +14,8 @@ configurações próprios, **isolados** dos demais.
 | Fase | Escopo | Status |
 |---|---|---|
 | 1. Fundação | Estrutura, Docker, Postgres (papéis owner/app), Prisma + schema completo v1, env validado, erros/respostas padronizados, health, OpenAPI, frontend com design tokens | ✅ validada |
-| 2. Multi-tenant + Auth | RLS, contexto de tenant, cadastro/login/sessões/senha, RBAC, CSRF, rate limit, empresas/lojas/equipe, auditoria, painel SaaS via API, telas de conta | ✅ concluída, aguardando validação |
-| 3. Catálogo | Categorias, produtos, adicionais | ⏳ |
+| 2. Multi-tenant + Auth | RLS, contexto de tenant, cadastro/login/sessões/senha, RBAC, CSRF, rate limit, empresas/lojas/equipe, auditoria, painel SaaS via API, telas de conta | ✅ validada |
+| 3. Catálogo | Categorias, produtos, fotos, adicionais reutilizáveis, disponibilidade, logo/banner, cardápio público com cache, painel de cardápio e página da loja | ✅ concluída, aguardando validação |
 | 4. Clientes e pedidos | Guest checkout, carrinho, pedidos, máquina de estados | ⏳ |
 | 5. Operação | Loja, KDS, entregas, cupons | ⏳ |
 | 6. Pagamentos | Gateways, Mercado Pago, webhooks | ⏳ |
@@ -30,7 +30,7 @@ configurações próprios, **isolados** dos demais.
 │   ├── src/modules/         domínios de negócio
 │   ├── src/shared/          erros, http, database, security, validators
 │   └── tests/{unit,integration}/
-├── frontend/                Next.js (loja, painéis, KDS — a partir da Fase 3)
+├── frontend/                Next.js (cardápio público em /loja/{slug}, painel, telas de conta)
 ├── docker/postgres/init/    bootstrap dos papéis e bancos do PostgreSQL
 ├── scripts/setup-dev-env.sh gera os arquivos .env de desenvolvimento
 ├── docker-compose.yml       stack completa (imagens de produção)
@@ -187,6 +187,27 @@ npm test
     endereço da loja, criação de empresa pelo SUPER_ADMIN com convite ao proprietário.
 - **Unitários da Fase 2:** CSRF, IP do cliente, rate limit, tokens/HMAC, validadores (CPF, CNPJ,
   slug, CEP, telefone, domínio, coordenadas), Argon2id e cookie de sessão, novas variáveis de ambiente.
+- **Catálogo — Fase 3** (`api/catalog*.test.ts`):
+  - **CRUD e regras** (`catalog.test.ts`): preço como string decimal (número JSON recusado),
+    promocional < preço também na edição parcial, estoque exige quantidade, SKU único por loja e
+    liberado ao excluir, categoria só sai vazia, reordenação exige a lista completa, mínimo ≤ máximo
+    nos adicionais, vínculo produto ↔ grupo com ordem, auditoria de preço (de/para);
+  - **isolamento:** IDs de outra empresa na própria loja e a loja de outra empresa → 404/422 sem
+    alterar nada; gerente de outra unidade não vê a loja;
+  - **autorização:** só OWNER/MANAGER gerenciam; ATTENDANT/KITCHEN esgotam e ajustam estoque mas
+    não editam; DELIVERY não esgota; 401 sem sessão;
+  - **cardápio público** (`catalog-public.test.ts`): 404 para rascunho, loja inexistente e empresa
+    suspensa; ordem; categoria inativa/vazia e grupo inativo omitidos; disponibilidade calculada
+    (estoque zerado, grupo obrigatório sem opções suficientes); nada interno vaza (SKU, estoque);
+    **prova de que o cache é usado** e invalidado na hora; ETag/304;
+  - **imagens** (`catalog-media.test.ts`): conversão para WebP 1280/480 px **sem EXIF**; recusa de
+    texto renomeado para .jpg, SVG, GIF, imagem pequena, arquivo truncado, acima de 8 MB e sem
+    multipart, sem deixar arquivo em disco; limite de 10 fotos; troca/remoção apaga o arquivo;
+    logo/banner; rota de mídia recusa `../` e chaves fora do formato.
+- **Unitários da Fase 3:** regras de disponibilidade, dinheiro sem float, processamento de imagem
+  (orientação EXIF, redimensionamento), chaves de mídia, cache em memória e versão, armazenamento
+  local (recusa caminhos fora da raiz) e **cobertura do OpenAPI** (toda rota implementada está
+  documentada).
 
 Os e-mails nos testes vão para uma caixa em memória (`TestMailbox`); os testes extraem o link
 do e-mail como uma pessoa faria.
@@ -272,6 +293,53 @@ curl -s -w "\n" -b /tmp/fc.cookies http://localhost:3000/api/v1/me
 Todas as rotas, com exemplos e códigos de erro: http://localhost:4000/api/v1/docs.
 **Isolamento e autorização** são verificados pela suíte automatizada: `cd backend && npm test`.
 
+## Como validar a Fase 3 manualmente
+
+**No navegador** (stack no ar, logado como proprietário de uma loja):
+
+1. http://localhost:3000/painel → botão **Cardápio** na loja.
+2. **Produtos:** crie categorias (Lanches, Bebidas), produtos com preço "29,90" e promocional, envie
+   fotos (a primeira é a capa; ★ troca a capa), mude a ordem com ↑ ↓, esgote/reative com o interruptor.
+   Tente um promocional maior que o preço ou excluir uma categoria com produtos: o erro aparece no campo.
+3. **Adicionais:** crie "Ponto da carne" (obrigatório, escolher 1) com opções e "Adicionais"
+   (opcional, até 5) com "Bacon +4,50, até 2×"; vincule os dois a um produto na edição do produto.
+   Esgote todas as opções do grupo obrigatório: o aviso amarelo explica que o produto ficará esgotado.
+4. **Loja:** envie logo e banner e marque **Aberta** → abra o link `/loja/{slug}` no celular
+   (ou no modo responsivo do navegador): banner, categorias em faixa horizontal, destaques, cards,
+   detalhes do produto com os adicionais. O cardápio não tem carrinho: ele chega na Fase 4.
+5. Volte para **Em configuração**: a página da loja passa a responder 404.
+
+**Pela API** (continua do roteiro da Fase 2, com o cookie em `/tmp/fc.cookies`):
+
+```bash
+H=(-H "Origin: http://localhost:3000" -H "Content-Type: application/json")
+STORE=$(curl -s -b /tmp/fc.cookies http://localhost:3000/api/v1/me | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["memberships"][0]["stores"][0]["id"])')
+SLUG=$(curl -s -b /tmp/fc.cookies http://localhost:3000/api/v1/stores/$STORE | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["slug"])')
+B=http://localhost:3000/api/v1/stores/$STORE
+id() { python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["id"])'; }
+
+# 1. Categoria, produto (preço sempre como string) e regra do promocional
+CAT=$(curl -s -b /tmp/fc.cookies "${H[@]}" -d '{"name":"Lanches"}' $B/categories | id)
+PROD=$(curl -s -b /tmp/fc.cookies "${H[@]}" -d "{\"categoryId\":\"$CAT\",\"name\":\"X-Burger\",\"price\":\"29.90\"}" $B/products | id)
+curl -s -w "\n" -b /tmp/fc.cookies "${H[@]}" -X PATCH -d '{"promotionalPrice":"35.00"}' $B/products/$PROD   # 400
+
+# 2. Foto (qualquer JPEG/PNG/WebP ≥ 200 px): volta WebP, sem EXIF, em 2 tamanhos
+curl -s -w "\n" -b /tmp/fc.cookies -H "Origin: http://localhost:3000" -F "file=@/caminho/da/foto.jpg" $B/products/$PROD/images
+
+# 3. Grupo obrigatório sem opções → produto indisponível no cardápio público
+GRP=$(curl -s -b /tmp/fc.cookies "${H[@]}" -d '{"name":"Ponto da carne","minSelections":1,"maxSelections":1}' $B/option-groups | id)
+curl -s -o /dev/null -b /tmp/fc.cookies "${H[@]}" -X PUT -d "{\"optionGroupIds\":[\"$GRP\"]}" $B/products/$PROD/option-groups
+curl -s -o /dev/null -b /tmp/fc.cookies "${H[@]}" -X PATCH -d '{"status":"ACTIVE"}' $B
+disponivel() { curl -s http://localhost:3000/api/v1/public/stores/$SLUG/menu | python3 -c "import json,sys; print([p['isAvailable'] for c in json.load(sys.stdin)['data']['categories'] for p in c['products'] if p['id']=='$PROD'])"; }
+disponivel   # [False]
+curl -s -o /dev/null -b /tmp/fc.cookies "${H[@]}" -d '{"name":"Ao ponto"}' $B/option-groups/$GRP/options
+disponivel   # [True] (cache invalidado na hora)
+
+# 4. Arquivo que não é imagem → 422 INVALID_IMAGE
+echo '<script>alert(1)</script>' > /tmp/falsa.jpg
+curl -s -w "\n" -b /tmp/fc.cookies -H "Origin: http://localhost:3000" -F "file=@/tmp/falsa.jpg;type=image/jpeg" $B/products/$PROD/images
+```
+
 ---
 
 ## Banco de dados
@@ -300,7 +368,7 @@ de `docker/postgres/init/01-roles-and-databases.sh` e informe as duas URLs.
 | Arquivo | Uso |
 |---|---|
 | `.env.example` (raiz) | Docker Compose: senhas dos papéis, Redis, `AUTH_SECRET`, URLs públicas, portas |
-| `backend/.env.example` | Backend local: `DATABASE_URL`, `DATABASE_MIGRATION_URL`, `REDIS_URL`, `FRONTEND_URL`, `BACKEND_URL`, `CORS_ORIGINS`, `AUTH_SECRET`, `TRUSTED_PROXY_HOPS`, `SMTP_URL`, `MAIL_FROM`, `LOG_LEVEL`, `API_DOCS_ENABLED`, Mercado Pago (Fase 6) |
+| `backend/.env.example` | Backend local: `DATABASE_URL`, `DATABASE_MIGRATION_URL`, `REDIS_URL`, `FRONTEND_URL`, `BACKEND_URL`, `CORS_ORIGINS`, `AUTH_SECRET`, `TRUSTED_PROXY_HOPS`, `SMTP_URL`, `MAIL_FROM`, `STORAGE_DIR`, `LOG_LEVEL`, `API_DOCS_ENABLED`, Mercado Pago (Fase 6) |
 | `backend/.env.test.example` | Banco exclusivo dos testes de integração |
 | `frontend/.env.example` | `BACKEND_INTERNAL_URL` (lida em runtime) |
 
@@ -312,6 +380,12 @@ Fase 2:
 | `MAIL_FROM` | — (obrigatório com `SMTP_URL`) | `Nome <email@dominio>` |
 | `TRUSTED_PROXY_HOPS` | `1` | Proxies confiáveis que adicionam `X-Forwarded-For` (0–5). Define o IP usado no rate limit e na auditoria |
 | `AUTH_SECRET` | — | Também é a chave HMAC de sessões e links: **trocá-lo encerra todas as sessões e invalida links pendentes** |
+
+Fase 3:
+
+| Variável | Padrão | Uso |
+|---|---|---|
+| `STORAGE_DIR` | `./storage` (no Docker: `/app/storage`, volume `media_data`) | Onde ficam as imagens enviadas (fotos, logo, banner). Fora do git; **inclua no backup** junto com o banco |
 
 O backend valida tudo no boot (`src/config/env.ts`). Use senhas hexadecimais
 (`openssl rand -hex 32`): elas entram em URLs de conexão sem precisar de escape.
@@ -326,5 +400,8 @@ O backend valida tudo no boot (`src/config/env.ts`). Use senhas hexadecimais
 | Após um `docker compose run`, os testes não acham o banco em `localhost:5433` | O comando rodou sem o override de dev e recriou o Postgres sem a porta publicada. Confirme `COMPOSE_FILE=docker-compose.yml:docker-compose.dev.yml` no `.env` da raiz (o `setup-dev-env.sh` adiciona) e rode `docker compose up -d`. |
 | O e-mail de cadastro/recuperação não chega | Em dev, abra http://localhost:8025. Se o log do backend mostra `mail.skipped`/`mail.disabled`, falta `SMTP_URL` (no `backend/.env` ao rodar no host, ou no `.env` da raiz na stack). Falhas de SMTP aparecem como `job.failed`. Lembre do limite de 3 e-mails por endereço por hora. |
 | `429 RATE_LIMITED` durante testes manuais | Os limites estão na ARCHITECTURE §14. Com Redis, os contadores sobrevivem a reinícios do backend; para zerar em dev: `docker compose exec redis sh -c 'redis-cli --scan --pattern "fc:rl:*" \| xargs -r redis-cli del'`. |
+| Envio de foto responde `422 INVALID_IMAGE` | O arquivo não é JPEG, PNG ou WebP de verdade (o nome/extensão não importam), está corrompido ou tem menos de 200×200 px. HEIC do iPhone: exporte como JPEG. |
+| Envio de foto responde 500 e o log mostra `EACCES` | O diretório de `STORAGE_DIR` não é gravável pelo usuário do processo. No Docker o volume `media_data` herda o dono `node` da imagem; se ele foi criado antes por outra imagem, ajuste com `docker compose run --rm --user root --entrypoint chown backend -R node:node /app/storage`. |
+| A loja em `/loja/{slug}` responde "não encontrada" | Só lojas **Abertas** ou **Pausadas** de empresas ativas aparecem. Mude a situação na aba **Loja** do painel de cardápio. |
 | Porta 5432/3000/4000 ocupada | Ajuste `POSTGRES_HOST_PORT`, `FRONTEND_HOST_PORT`, `BACKEND_HOST_PORT` no `.env`. |
 | `AGENTS.md` aparece em `backend/`/`frontend/` | Gerado automaticamente pelo `next dev` 16.5 (orientação para agentes de IA). Pode ser versionado ou desativado com `agentRules: false` no `next.config.ts`. |

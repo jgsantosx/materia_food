@@ -1,0 +1,117 @@
+# =============================================================================
+# Food Commerce — stack completa com imagens de produção.
+#
+#   cp .env.example .env   # preencha os segredos
+#   docker compose up -d --build
+#
+# Desenvolvimento (Postgres/Redis expostos para rodar as apps com hot reload):
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d postgres redis
+#
+# Banco e Redis NÃO publicam portas aqui: só são acessíveis pela rede interna.
+# =============================================================================
+name: food-commerce
+
+x-db-owner-url: &db-owner-url postgresql://${APP_DB_OWNER_USER:-food_owner}:${APP_DB_OWNER_PASSWORD:?defina APP_DB_OWNER_PASSWORD no .env}@postgres:5432/${APP_DB_NAME:-food_commerce}
+x-db-app-url: &db-app-url postgresql://${APP_DB_APP_USER:-food_app}:${APP_DB_APP_PASSWORD:?defina APP_DB_APP_PASSWORD no .env}@postgres:5432/${APP_DB_NAME:-food_commerce}
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?defina POSTGRES_SUPERUSER_PASSWORD no .env}
+      POSTGRES_DB: postgres
+      APP_DB_NAME: ${APP_DB_NAME:-food_commerce}
+      APP_DB_OWNER_USER: ${APP_DB_OWNER_USER:-food_owner}
+      APP_DB_OWNER_PASSWORD: ${APP_DB_OWNER_PASSWORD}
+      APP_DB_APP_USER: ${APP_DB_APP_USER:-food_app}
+      APP_DB_APP_PASSWORD: ${APP_DB_APP_PASSWORD}
+      APP_DB_DEV_MODE: ${APP_DB_DEV_MODE:-false}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    networks: [data]
+
+  redis:
+    image: redis:8-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?defina REDIS_PASSWORD no .env}"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks: [data]
+
+  # Job one-shot: aplica migrations com o papel dono do schema e termina.
+  migrate:
+    build:
+      context: ./backend
+      target: migrate
+    environment:
+      DATABASE_MIGRATION_URL: *db-owner-url
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+    networks: [data]
+
+  backend:
+    build:
+      context: ./backend
+      target: runner
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: *db-app-url
+      DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-10}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
+      BACKEND_URL: ${BACKEND_URL:-http://localhost:4000}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      AUTH_SECRET: ${AUTH_SECRET:?defina AUTH_SECRET no .env}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      API_DOCS_ENABLED: ${API_DOCS_ENABLED:-false}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${BACKEND_HOST_PORT:-4000}:4000"
+    networks: [data, edge]
+
+  frontend:
+    build:
+      context: ./frontend
+    restart: unless-stopped
+    environment:
+      BACKEND_INTERNAL_URL: http://backend:4000
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${FRONTEND_HOST_PORT:-3000}:3000"
+    networks: [edge]
+
+networks:
+  # Rede de dados: Postgres e Redis só são alcançáveis por migrate e backend.
+  data:
+  # Rede de borda: frontend ↔ backend (e o reverse proxy, na Fase 7).
+  edge:
+
+volumes:
+  postgres_data:
+  redis_data:

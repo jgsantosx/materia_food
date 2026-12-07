@@ -1,0 +1,64 @@
+@import "tailwindcss";
+@import "../styles/tokens.css";
+
+/*
+ * Utilitários Tailwind apontam para os tokens semânticos (src/styles/tokens.css).
+ * `inline` faz a classe usar var(--fc-...) em runtime — necessário para o tema
+ * por loja funcionar sem rebuild. Não declare cores hexadecimais em componentes.
+ */
+@theme inline {
+  --color-background: var(--fc-background);
+  --color-surface: var(--fc-surface);
+  --color-surface-muted: var(--fc-surface-muted);
+  --color-foreground: var(--fc-foreground);
+  --color-muted-foreground: var(--fc-muted-foreground);
+  --color-border: var(--fc-border);
+
+  --color-primary: var(--fc-primary);
+  --color-primary-hover: var(--fc-primary-hover);
+  --color-primary-foreground: var(--fc-primary-foreground);
+
+  --color-inverse: var(--fc-inverse);
+  --color-inverse-foreground: var(--fc-inverse-foreground);
+
+  --color-success: var(--fc-success);
+  --color-success-text: var(--fc-success-text);
+  --color-success-soft: var(--fc-success-soft);
+  --color-warning-text: var(--fc-warning-text);
+  --color-warning-soft: var(--fc-warning-soft);
+  --color-danger: var(--fc-danger);
+  --color-danger-text: var(--fc-danger-text);
+  --color-danger-soft: var(--fc-danger-soft);
+
+  --radius-card: var(--fc-radius-card);
+  --radius-control: var(--fc-radius-control);
+  --shadow-card: var(--fc-shadow-card);
+  --font-sans: var(--fc-font-sans);
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    background-color: var(--fc-background);
+    color: var(--fc-foreground);
+    font-family: var(--fc-font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--fc-focus-ring);
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}

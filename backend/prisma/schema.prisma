@@ -1,0 +1,1164 @@
+// =============================================================================
+// Food Commerce — modelo de dados v1
+//
+// Convenções (docs/ARCHITECTURE.md §6):
+//  • PK uuid v7; tabelas/colunas em snake_case; timestamps em timestamptz(3).
+//  • Dinheiro em DECIMAL(12,2). Nunca float.
+//  • Tabelas de loja têm tenant_id + store_id, e referenciam `stores` por FK
+//    composta (tenant_id, store_id) → stores(tenant_id, id).
+//  • Entidades da mesma loja se referenciam por (store_id, x_id) → x(store_id, id):
+//    o PostgreSQL rejeita referências cruzadas entre lojas/tenants.
+//  • CHECK constraints ficam no SQL das migrations (o Prisma não os modela).
+//  • Relações compostas que compartilham colunas usam onDelete Restrict/Cascade
+//    (SetNull anularia também tenant_id/store_id).
+// =============================================================================
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// -----------------------------------------------------------------------------
+// Enums
+// -----------------------------------------------------------------------------
+
+enum TenantStatus {
+  ACTIVE
+  SUSPENDED
+  CANCELED
+}
+
+enum StoreStatus {
+  DRAFT // em configuração, invisível ao público
+  ACTIVE
+  PAUSED // visível, mas não aceita pedidos
+  DISABLED // desativada pela plataforma
+}
+
+enum UserStatus {
+  ACTIVE
+  DISABLED
+}
+
+enum RoleKey {
+  SUPER_ADMIN
+  OWNER
+  MANAGER
+  ATTENDANT
+  KITCHEN
+  DELIVERY
+  CUSTOMER
+}
+
+enum RoleScope {
+  PLATFORM
+  TENANT
+  CUSTOMER
+}
+
+enum MembershipStatus {
+  INVITED
+  ACTIVE
+  REVOKED
+}
+
+enum FulfillmentType {
+  DELIVERY
+  PICKUP
+}
+
+/// Forma de pagamento escolhida no checkout.
+/// *_IN_PERSON = pago no recebimento (entrega ou retirada); *_ONLINE = via gateway.
+enum PaymentMethod {
+  CASH
+  CARD_IN_PERSON
+  PIX_IN_PERSON
+  PIX_ONLINE
+  CREDIT_CARD_ONLINE
+}
+
+enum DeliveryFeeMode {
+  NEIGHBORHOOD
+  DISTANCE
+}
+
+enum DeliveryZoneType {
+  NEIGHBORHOOD
+  RADIUS
+}
+
+enum OrderStatus {
+  PENDING_PAYMENT
+  PLACED
+  CONFIRMED
+  PREPARING
+  READY
+  OUT_FOR_DELIVERY
+  DELIVERED
+  CANCELED
+  REJECTED
+  PAYMENT_FAILED
+}
+
+/// Situação financeira agregada do pedido (derivada dos registros de `payments`).
+enum OrderPaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  REFUNDED
+  PARTIALLY_REFUNDED
+  CANCELED
+}
+
+enum ActorType {
+  CUSTOMER
+  STAFF
+  SYSTEM
+  PAYMENT_PROVIDER
+}
+
+enum PaymentProvider {
+  MANUAL
+  MERCADO_PAGO
+  STRIPE
+  PAGARME
+}
+
+enum PaymentStatus {
+  PENDING
+  AUTHORIZED
+  APPROVED
+  DECLINED
+  CANCELED
+  EXPIRED
+  REFUNDED
+  PARTIALLY_REFUNDED
+  CHARGED_BACK
+}
+
+enum PaymentEventSource {
+  WEBHOOK
+  API
+  STAFF
+  SYSTEM
+}
+
+enum DeliveryStatus {
+  PENDING
+  ASSIGNED
+  PICKED_UP
+  DELIVERED
+  FAILED
+  CANCELED
+}
+
+enum DiscountType {
+  PERCENTAGE
+  FIXED_AMOUNT
+}
+
+/// ORDER: desconto sobre o subtotal inteiro. ITEMS: só sobre produtos/categorias elegíveis.
+enum CouponScope {
+  ORDER
+  ITEMS
+}
+
+// -----------------------------------------------------------------------------
+// Plataforma
+// -----------------------------------------------------------------------------
+
+/// Empresa contratante do SaaS. Fronteira de isolamento de dados.
+model Tenant {
+  id        String       @id @default(uuid(7)) @db.Uuid
+  name      String       @db.VarChar(160)
+  legalName String?      @map("legal_name") @db.VarChar(200)
+  /// CNPJ/CPF, somente dígitos.
+  document  String?      @unique @db.VarChar(14)
+  status    TenantStatus @default(ACTIVE)
+  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt DateTime?    @map("deleted_at") @db.Timestamptz(3)
+
+  stores      Store[]
+  memberships Membership[]
+  customers   Customer[]
+  couriers    Courier[]
+  auditLogs   AuditLog[]
+
+  @@map("tenants")
+}
+
+/// Loja virtual / unidade de um tenant.
+model Store {
+  id                String      @id @default(uuid(7)) @db.Uuid
+  tenantId          String      @map("tenant_id") @db.Uuid
+  name              String      @db.VarChar(160)
+  /// Subdomínio: <slug>.<PLATFORM_ROOT_DOMAIN>. Único na plataforma.
+  slug              String      @unique @db.VarChar(63)
+  /// Domínio personalizado opcional (ex.: pedidos.hamburgueriax.com.br).
+  customDomain      String?     @unique @map("custom_domain") @db.VarChar(253)
+  status            StoreStatus @default(DRAFT)
+  description       String?     @db.VarChar(1000)
+  logoUrl           String?     @map("logo_url") @db.VarChar(2048)
+  bannerUrl         String?     @map("banner_url") @db.VarChar(2048)
+  phone             String?     @db.VarChar(20)
+  whatsappNumber    String?     @map("whatsapp_number") @db.VarChar(20)
+  email             String?     @db.VarChar(254)
+  timezone          String      @default("America/Sao_Paulo") @db.VarChar(64)
+  currency          String      @default("BRL") @db.Char(3)
+  addressStreet     String?     @map("address_street") @db.VarChar(200)
+  addressNumber     String?     @map("address_number") @db.VarChar(20)
+  addressComplement String?     @map("address_complement") @db.VarChar(120)
+  addressDistrict   String?     @map("address_district") @db.VarChar(120)
+  addressCity       String?     @map("address_city") @db.VarChar(120)
+  addressState      String?     @map("address_state") @db.Char(2)
+  addressPostalCode String?     @map("address_postal_code") @db.VarChar(8)
+  latitude          Decimal?    @db.Decimal(9, 6)
+  longitude         Decimal?    @db.Decimal(9, 6)
+  /// Contador para o número humano do pedido (#1024), incrementado na transação do pedido.
+  orderSequence     Int         @default(0) @map("order_sequence")
+  createdAt         DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt         DateTime?   @map("deleted_at") @db.Timestamptz(3)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  settings            StoreSettings?
+  openingHours        StoreOpeningHour[]
+  memberships         Membership[]
+  categories          Category[]
+  products            Product[]
+  productImages       ProductImage[]
+  optionGroups        OptionGroup[]
+  productOptions      ProductOption[]
+  productOptionGroups ProductOptionGroup[]
+  carts               Cart[]
+  cartItems           CartItem[]
+  cartItemOptions     CartItemOption[]
+  orders              Order[]
+  orderItems          OrderItem[]
+  orderItemOptions    OrderItemOption[]
+  orderStatusHistory  OrderStatusHistory[]
+  payments            Payment[]
+  paymentEvents       PaymentEvent[]
+  deliveryZones       DeliveryZone[]
+  deliveries          Delivery[]
+  coupons             Coupon[]
+  couponProducts      CouponProduct[]
+  couponCategories    CouponCategory[]
+  couponUsages        CouponUsage[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId])
+  @@map("stores")
+}
+
+/// Configurações operacionais e de apresentação da loja (1:1).
+model StoreSettings {
+  id                        String          @id @default(uuid(7)) @db.Uuid
+  tenantId                  String          @map("tenant_id") @db.Uuid
+  storeId                   String          @map("store_id") @db.Uuid
+  /// Tema da loja (cores, raio, fonte). Formato validado por Zod no backend.
+  theme                     Json            @default("{}")
+  /// Pausa manual de pedidos, independente do horário.
+  isOrderingEnabled         Boolean         @default(true) @map("is_ordering_enabled")
+  acceptsDelivery           Boolean         @default(true) @map("accepts_delivery")
+  acceptsPickup             Boolean         @default(true) @map("accepts_pickup")
+  deliveryFeeMode           DeliveryFeeMode @default(NEIGHBORHOOD) @map("delivery_fee_mode")
+  minimumOrderAmount        Decimal         @default(0) @map("minimum_order_amount") @db.Decimal(12, 2)
+  defaultPreparationMinutes Int             @default(30) @map("default_preparation_minutes")
+  autoAcceptOrders          Boolean         @default(false) @map("auto_accept_orders")
+  acceptedPaymentMethods    PaymentMethod[] @default([CASH, CARD_IN_PERSON, PIX_IN_PERSON]) @map("accepted_payment_methods")
+  pickupInstructions        String?         @map("pickup_instructions") @db.VarChar(500)
+  createdAt                 DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt                 DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  store Store @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, storeId])
+  @@map("store_settings")
+}
+
+/// Janela de funcionamento. Minutos desde 00:00 no fuso da loja.
+/// closes_at <= opens_at indica que a janela atravessa a meia-noite.
+model StoreOpeningHour {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  storeId   String   @map("store_id") @db.Uuid
+  /// 0 = domingo … 6 = sábado.
+  dayOfWeek Int      @map("day_of_week") @db.SmallInt
+  opensAt   Int      @map("opens_at") @db.SmallInt
+  closesAt  Int      @map("closes_at") @db.SmallInt
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  store Store @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Cascade)
+
+  @@index([storeId, dayOfWeek])
+  @@map("store_opening_hours")
+}
+
+// -----------------------------------------------------------------------------
+// Identidade, sessões e RBAC
+// -----------------------------------------------------------------------------
+
+model User {
+  id              String     @id @default(uuid(7)) @db.Uuid
+  /// Sempre em minúsculas (CHECK no banco).
+  email           String     @unique @db.VarChar(254)
+  name            String     @db.VarChar(160)
+  phone           String?    @db.VarChar(20)
+  passwordHash    String     @map("password_hash") @db.VarChar(255)
+  status          UserStatus @default(ACTIVE)
+  emailVerifiedAt DateTime?  @map("email_verified_at") @db.Timestamptz(3)
+  lastLoginAt     DateTime?  @map("last_login_at") @db.Timestamptz(3)
+  createdAt       DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt       DateTime?  @map("deleted_at") @db.Timestamptz(3)
+
+  sessions            Session[]
+  passwordResetTokens PasswordResetToken[]
+  memberships         Membership[]
+  customers           Customer[]
+  couriers            Courier[]
+  orderStatusChanges  OrderStatusHistory[]
+  auditLogs           AuditLog[]
+
+  @@map("users")
+}
+
+/// Sessão autenticada. O cookie carrega o token; aqui fica apenas o hash SHA-256.
+model Session {
+  id         String    @id @default(uuid(7)) @db.Uuid
+  userId     String    @map("user_id") @db.Uuid
+  tokenHash  String    @unique @map("token_hash") @db.VarChar(64)
+  ipAddress  String?   @map("ip_address") @db.VarChar(45)
+  userAgent  String?   @map("user_agent") @db.VarChar(512)
+  expiresAt  DateTime  @map("expires_at") @db.Timestamptz(3)
+  lastUsedAt DateTime  @default(now()) @map("last_used_at") @db.Timestamptz(3)
+  revokedAt  DateTime? @map("revoked_at") @db.Timestamptz(3)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid(7)) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash") @db.VarChar(64)
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
+  usedAt    DateTime? @map("used_at") @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("password_reset_tokens")
+}
+
+/// Sessão anônima do visitante (guest checkout). Cookie HttpOnly; aqui só o hash.
+model GuestSession {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  tokenHash  String   @unique @map("token_hash") @db.VarChar(64)
+  expiresAt  DateTime @map("expires_at") @db.Timestamptz(3)
+  lastSeenAt DateTime @default(now()) @map("last_seen_at") @db.Timestamptz(3)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  carts  Cart[]
+  orders Order[]
+
+  @@index([expiresAt])
+  @@map("guest_sessions")
+}
+
+model Role {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  key         RoleKey   @unique
+  name        String    @db.VarChar(80)
+  description String?   @db.VarChar(255)
+  scope       RoleScope
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  permissions RolePermission[]
+  memberships Membership[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  /// Ex.: "catalog.manage", "orders.accept".
+  key         String   @unique @db.VarChar(100)
+  description String?  @db.VarChar(255)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  roles RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String   @map("role_id") @db.Uuid
+  permissionId String   @map("permission_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@index([permissionId])
+  @@map("role_permissions")
+}
+
+/// Vínculo usuário × tenant com um papel. store_id opcional restringe a uma unidade.
+/// SUPER_ADMIN é o único papel com tenant_id NULL (CHECK no banco).
+model Membership {
+  id        String           @id @default(uuid(7)) @db.Uuid
+  userId    String           @map("user_id") @db.Uuid
+  roleKey   RoleKey          @map("role_key")
+  tenantId  String?          @map("tenant_id") @db.Uuid
+  storeId   String?          @map("store_id") @db.Uuid
+  status    MembershipStatus @default(ACTIVE)
+  createdAt DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role   Role    @relation(fields: [roleKey], references: [key], onDelete: Restrict)
+  tenant Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  store  Store?  @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([userId, tenantId])
+  @@index([tenantId])
+  @@map("memberships")
+}
+
+// -----------------------------------------------------------------------------
+// Clientes (nível tenant)
+// -----------------------------------------------------------------------------
+
+model Customer {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  tenantId       String    @map("tenant_id") @db.Uuid
+  /// Conta opcional — o checkout não exige cadastro.
+  userId         String?   @map("user_id") @db.Uuid
+  name           String    @db.VarChar(160)
+  /// E.164 (ex.: +5521999998888). NULL após anonimização.
+  phone          String?   @db.VarChar(20)
+  email          String?   @db.VarChar(254)
+  marketingOptIn Boolean   @default(false) @map("marketing_opt_in")
+  anonymizedAt   DateTime? @map("anonymized_at") @db.Timestamptz(3)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt      DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  user   User?  @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  addresses    Address[]
+  carts        Cart[]
+  orders       Order[]
+  couponUsages CouponUsage[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, phone])
+  @@unique([tenantId, userId])
+  @@map("customers")
+}
+
+model Address {
+  id         String    @id @default(uuid(7)) @db.Uuid
+  tenantId   String    @map("tenant_id") @db.Uuid
+  customerId String    @map("customer_id") @db.Uuid
+  label      String?   @db.VarChar(60)
+  street     String    @db.VarChar(200)
+  number     String    @db.VarChar(20)
+  complement String?   @db.VarChar(120)
+  district   String    @db.VarChar(120)
+  city       String    @db.VarChar(120)
+  state      String    @db.Char(2)
+  postalCode String?   @map("postal_code") @db.VarChar(8)
+  reference  String?   @db.VarChar(255)
+  latitude   Decimal?  @db.Decimal(9, 6)
+  longitude  Decimal?  @db.Decimal(9, 6)
+  isDefault  Boolean   @default(false) @map("is_default")
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt  DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  customer Customer @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Cascade)
+
+  @@index([tenantId, customerId])
+  @@map("addresses")
+}
+
+// -----------------------------------------------------------------------------
+// Catálogo (nível loja)
+// -----------------------------------------------------------------------------
+
+model Category {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  tenantId    String    @map("tenant_id") @db.Uuid
+  storeId     String    @map("store_id") @db.Uuid
+  name        String    @db.VarChar(120)
+  description String?   @db.VarChar(500)
+  imageUrl    String?   @map("image_url") @db.VarChar(2048)
+  position    Int       @default(0)
+  isActive    Boolean   @default(true) @map("is_active")
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt   DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  store Store @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Cascade)
+
+  products         Product[]
+  couponCategories CouponCategory[]
+
+  @@unique([storeId, id])
+  @@index([storeId, position])
+  @@map("categories")
+}
+
+model Product {
+  id                     String    @id @default(uuid(7)) @db.Uuid
+  tenantId               String    @map("tenant_id") @db.Uuid
+  storeId                String    @map("store_id") @db.Uuid
+  categoryId             String    @map("category_id") @db.Uuid
+  name                   String    @db.VarChar(160)
+  description            String?   @db.VarChar(2000)
+  price                  Decimal   @db.Decimal(12, 2)
+  promotionalPrice       Decimal?  @map("promotional_price") @db.Decimal(12, 2)
+  sku                    String?   @db.VarChar(60)
+  isAvailable            Boolean   @default(true) @map("is_available")
+  isFeatured             Boolean   @default(false) @map("is_featured")
+  isBestSeller           Boolean   @default(false) @map("is_best_seller")
+  preparationTimeMinutes Int?      @map("preparation_time_minutes")
+  trackStock             Boolean   @default(false) @map("track_stock")
+  stockQuantity          Int?      @map("stock_quantity")
+  position               Int       @default(0)
+  createdAt              DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt              DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt              DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  store    Store    @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Cascade)
+  category Category @relation(fields: [storeId, categoryId], references: [storeId, id], onDelete: Restrict)
+
+  images         ProductImage[]
+  optionGroups   ProductOptionGroup[]
+  cartItems      CartItem[]
+  orderItems     OrderItem[]
+  couponProducts CouponProduct[]
+
+  @@unique([storeId, id])
+  @@unique([storeId, sku])
+  @@index([storeId, categoryId, position])
+  @@index([storeId, isFeatured])
+  @@map("products")
+}
+
+model ProductImage {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  storeId   String   @map("store_id") @db.Uuid
+  productId String   @map("product_id") @db.Uuid
+  url       String   @db.VarChar(2048)
+  altText   String?  @map("alt_text") @db.VarChar(200)
+  position  Int      @default(0)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  store   Store   @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Cascade)
+  product Product @relation(fields: [storeId, productId], references: [storeId, id], onDelete: Cascade)
+
+  @@index([storeId, productId, position])
+  @@map("product_images")
+}
+
+/// Grupo de adicionais reutilizável (ex.: "Escolha o tamanho", "Adicionais").
+/// Obrigatório quando min_selections >= 1. A soma das quantidades escolhidas
+/// fica em [min_selections, max_selections].
+model OptionGroup {
+  id            String    @id @default(uuid(7)) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  storeId       String    @map("store_id") @db.Uuid
+  name          String    @db.VarChar(120)
+  description   String?   @db.VarChar(500)
+  minSelections Int       @default(0) @map("min_selections")
+  maxSelections Int       @default(1) @map("max_selections")
+  position      Int       @default(0)
+  isActive      Boolean   @default(true) @map("is_active")
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt     DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  store Store @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Cascade)
+
+  options  ProductOption[]
+  products ProductOptionGroup[]
+
+  @@unique([storeId, id])
+  @@index([storeId, position])
+  @@map("option_groups")
+}
+
+model ProductOption {
+  id              String    @id @default(uuid(7)) @db.Uuid
+  tenantId        String    @map("tenant_id") @db.Uuid
+  storeId         String    @map("store_id") @db.Uuid
+  optionGroupId   String    @map("option_group_id") @db.Uuid
+  name            String    @db.VarChar(120)
+  description     String?   @db.VarChar(500)
+  additionalPrice Decimal   @default(0) @map("additional_price") @db.Decimal(12, 2)
+  /// Quantas vezes a mesma opção pode ser escolhida (ex.: 2x bacon).
+  maxQuantity     Int       @default(1) @map("max_quantity")
+  isAvailable     Boolean   @default(true) @map("is_available")
+  position        Int       @default(0)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  store       Store       @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Cascade)
+  optionGroup OptionGroup @relation(fields: [storeId, optionGroupId], references: [storeId, id], onDelete: Restrict)
+
+  cartItemOptions  CartItemOption[]
+  orderItemOptions OrderItemOption[]
+
+  @@unique([storeId, id])
+  @@index([storeId, optionGroupId, position])
+  @@map("product_options")
+}
+
+/// Vínculo N:N produto ↔ grupo de adicionais (grupos reutilizáveis).
+model ProductOptionGroup {
+  tenantId      String   @map("tenant_id") @db.Uuid
+  storeId       String   @map("store_id") @db.Uuid
+  productId     String   @map("product_id") @db.Uuid
+  optionGroupId String   @map("option_group_id") @db.Uuid
+  position      Int      @default(0)
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  store       Store       @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Cascade)
+  product     Product     @relation(fields: [storeId, productId], references: [storeId, id], onDelete: Cascade)
+  optionGroup OptionGroup @relation(fields: [storeId, optionGroupId], references: [storeId, id], onDelete: Cascade)
+
+  @@id([productId, optionGroupId])
+  @@index([storeId, optionGroupId])
+  @@map("product_option_groups")
+}
+
+// -----------------------------------------------------------------------------
+// Carrinho
+// -----------------------------------------------------------------------------
+
+/// Carrinho de uma loja, de um visitante (guest_session) ou de um cliente identificado.
+/// Removido na mesma transação em que vira pedido.
+model Cart {
+  id              String           @id @default(uuid(7)) @db.Uuid
+  tenantId        String           @map("tenant_id") @db.Uuid
+  storeId         String           @map("store_id") @db.Uuid
+  guestSessionId  String?          @map("guest_session_id") @db.Uuid
+  customerId      String?          @map("customer_id") @db.Uuid
+  fulfillmentType FulfillmentType? @map("fulfillment_type")
+  couponCode      String?          @map("coupon_code") @db.VarChar(40)
+  expiresAt       DateTime         @map("expires_at") @db.Timestamptz(3)
+  createdAt       DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  store        Store         @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Cascade)
+  guestSession GuestSession? @relation(fields: [guestSessionId], references: [id], onDelete: Cascade)
+  customer     Customer?     @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Cascade)
+
+  items CartItem[]
+
+  @@unique([storeId, id])
+  @@unique([storeId, guestSessionId])
+  @@unique([storeId, customerId])
+  @@index([expiresAt])
+  @@map("carts")
+}
+
+model CartItem {
+  id                String   @id @default(uuid(7)) @db.Uuid
+  tenantId          String   @map("tenant_id") @db.Uuid
+  storeId           String   @map("store_id") @db.Uuid
+  cartId            String   @map("cart_id") @db.Uuid
+  productId         String   @map("product_id") @db.Uuid
+  quantity          Int
+  notes             String?  @db.VarChar(280)
+  /// Preço unitário (com adicionais) no momento da inclusão — só para avisar
+  /// "o preço mudou". Nunca usado para cobrança.
+  unitPriceSnapshot Decimal  @map("unit_price_snapshot") @db.Decimal(12, 2)
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  store   Store   @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Cascade)
+  cart    Cart    @relation(fields: [storeId, cartId], references: [storeId, id], onDelete: Cascade)
+  product Product @relation(fields: [storeId, productId], references: [storeId, id], onDelete: Cascade)
+
+  options CartItemOption[]
+
+  @@unique([storeId, id])
+  @@index([storeId, cartId])
+  @@map("cart_items")
+}
+
+model CartItemOption {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  tenantId   String   @map("tenant_id") @db.Uuid
+  storeId    String   @map("store_id") @db.Uuid
+  cartItemId String   @map("cart_item_id") @db.Uuid
+  optionId   String   @map("option_id") @db.Uuid
+  quantity   Int      @default(1)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  store    Store         @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Cascade)
+  cartItem CartItem      @relation(fields: [storeId, cartItemId], references: [storeId, id], onDelete: Cascade)
+  option   ProductOption @relation(fields: [storeId, optionId], references: [storeId, id], onDelete: Cascade)
+
+  @@unique([cartItemId, optionId])
+  @@index([storeId, optionId])
+  @@map("cart_item_options")
+}
+
+// -----------------------------------------------------------------------------
+// Pedidos
+// -----------------------------------------------------------------------------
+
+model Order {
+  id                 String             @id @default(uuid(7)) @db.Uuid
+  tenantId           String             @map("tenant_id") @db.Uuid
+  storeId            String             @map("store_id") @db.Uuid
+  /// Número humano sequencial por loja (#1024).
+  number             Int
+  customerId         String             @map("customer_id") @db.Uuid
+  guestSessionId     String?            @map("guest_session_id") @db.Uuid
+  status             OrderStatus
+  fulfillmentType    FulfillmentType    @map("fulfillment_type")
+  paymentMethod      PaymentMethod      @map("payment_method")
+  paymentStatus      OrderPaymentStatus @default(PENDING) @map("payment_status")
+  // Snapshot do cliente no momento do pedido.
+  customerName       String             @map("customer_name") @db.VarChar(160)
+  customerPhone      String             @map("customer_phone") @db.VarChar(20)
+  notes              String?            @db.VarChar(500)
+  /// Troco para (pagamento em dinheiro).
+  changeFor          Decimal?           @map("change_for") @db.Decimal(12, 2)
+  // Valores calculados exclusivamente no servidor.
+  subtotal           Decimal            @db.Decimal(12, 2)
+  discountTotal      Decimal            @default(0) @map("discount_total") @db.Decimal(12, 2)
+  deliveryFee        Decimal            @default(0) @map("delivery_fee") @db.Decimal(12, 2)
+  total              Decimal            @db.Decimal(12, 2)
+  couponId           String?            @map("coupon_id") @db.Uuid
+  couponCode         String?            @map("coupon_code") @db.VarChar(40)
+  /// Header Idempotency-Key do checkout + hash do payload normalizado.
+  idempotencyKey     String             @map("idempotency_key") @db.VarChar(100)
+  requestHash        String             @map("request_hash") @db.VarChar(64)
+  /// Hash do token de acompanhamento (o token é devolvido uma única vez).
+  trackingTokenHash  String             @unique @map("tracking_token_hash") @db.VarChar(64)
+  estimatedMinutes   Int?               @map("estimated_minutes")
+  /// Locking otimista das transições de status.
+  version            Int                @default(0)
+  placedAt           DateTime?          @map("placed_at") @db.Timestamptz(3)
+  confirmedAt        DateTime?          @map("confirmed_at") @db.Timestamptz(3)
+  readyAt            DateTime?          @map("ready_at") @db.Timestamptz(3)
+  dispatchedAt       DateTime?          @map("dispatched_at") @db.Timestamptz(3)
+  deliveredAt        DateTime?          @map("delivered_at") @db.Timestamptz(3)
+  canceledAt         DateTime?          @map("canceled_at") @db.Timestamptz(3)
+  cancellationReason String?            @map("cancellation_reason") @db.VarChar(500)
+  createdAt          DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  store        Store         @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Restrict)
+  customer     Customer      @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Restrict)
+  guestSession GuestSession? @relation(fields: [guestSessionId], references: [id], onDelete: SetNull)
+  coupon       Coupon?       @relation(fields: [storeId, couponId], references: [storeId, id], onDelete: Restrict)
+
+  items         OrderItem[]
+  statusHistory OrderStatusHistory[]
+  payments      Payment[]
+  delivery      Delivery?
+  couponUsage   CouponUsage?
+
+  @@unique([storeId, id])
+  @@unique([storeId, number])
+  @@unique([storeId, idempotencyKey])
+  @@index([storeId, status, createdAt(sort: Desc)])
+  @@index([storeId, createdAt(sort: Desc)])
+  @@index([tenantId, customerId, createdAt(sort: Desc)])
+  @@index([guestSessionId])
+  @@map("orders")
+}
+
+model OrderItem {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  tenantId     String   @map("tenant_id") @db.Uuid
+  storeId      String   @map("store_id") @db.Uuid
+  orderId      String   @map("order_id") @db.Uuid
+  productId    String   @map("product_id") @db.Uuid
+  // Snapshot do produto.
+  productName  String   @map("product_name") @db.VarChar(160)
+  productSku   String?  @map("product_sku") @db.VarChar(60)
+  categoryName String?  @map("category_name") @db.VarChar(120)
+  /// Preço base unitário efetivamente cobrado (promocional, se houver).
+  unitPrice    Decimal  @map("unit_price") @db.Decimal(12, 2)
+  /// Soma dos adicionais por unidade.
+  optionsTotal Decimal  @default(0) @map("options_total") @db.Decimal(12, 2)
+  quantity     Int
+  /// (unit_price + options_total) × quantity.
+  totalPrice   Decimal  @map("total_price") @db.Decimal(12, 2)
+  notes        String?  @db.VarChar(280)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  store   Store   @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Restrict)
+  order   Order   @relation(fields: [storeId, orderId], references: [storeId, id], onDelete: Cascade)
+  product Product @relation(fields: [storeId, productId], references: [storeId, id], onDelete: Restrict)
+
+  options OrderItemOption[]
+
+  @@unique([storeId, id])
+  @@index([storeId, orderId])
+  @@index([storeId, productId])
+  @@map("order_items")
+}
+
+model OrderItemOption {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  storeId     String   @map("store_id") @db.Uuid
+  orderItemId String   @map("order_item_id") @db.Uuid
+  optionId    String   @map("option_id") @db.Uuid
+  // Snapshot do adicional.
+  groupName   String   @map("group_name") @db.VarChar(120)
+  optionName  String   @map("option_name") @db.VarChar(120)
+  unitPrice   Decimal  @map("unit_price") @db.Decimal(12, 2)
+  /// Quantidade por unidade do item.
+  quantity    Int
+  /// unit_price × quantity (por unidade do item).
+  totalPrice  Decimal  @map("total_price") @db.Decimal(12, 2)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  store     Store         @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Restrict)
+  orderItem OrderItem     @relation(fields: [storeId, orderItemId], references: [storeId, id], onDelete: Cascade)
+  option    ProductOption @relation(fields: [storeId, optionId], references: [storeId, id], onDelete: Restrict)
+
+  @@index([storeId, orderItemId])
+  @@map("order_item_options")
+}
+
+model OrderStatusHistory {
+  id          String       @id @default(uuid(7)) @db.Uuid
+  tenantId    String       @map("tenant_id") @db.Uuid
+  storeId     String       @map("store_id") @db.Uuid
+  orderId     String       @map("order_id") @db.Uuid
+  fromStatus  OrderStatus? @map("from_status")
+  toStatus    OrderStatus  @map("to_status")
+  actorType   ActorType    @map("actor_type")
+  actorUserId String?      @map("actor_user_id") @db.Uuid
+  reason      String?      @db.VarChar(500)
+  metadata    Json?
+  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  store     Store @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Restrict)
+  order     Order @relation(fields: [storeId, orderId], references: [storeId, id], onDelete: Cascade)
+  actorUser User? @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([storeId, orderId, createdAt])
+  @@map("order_status_history")
+}
+
+// -----------------------------------------------------------------------------
+// Pagamentos
+// -----------------------------------------------------------------------------
+
+/// Uma tentativa de pagamento de um pedido. Um pedido pode ter várias tentativas
+/// (ex.: Pix expirado → nova tentativa), no máximo uma APPROVED.
+model Payment {
+  id                String          @id @default(uuid(7)) @db.Uuid
+  tenantId          String          @map("tenant_id") @db.Uuid
+  storeId           String          @map("store_id") @db.Uuid
+  orderId           String          @map("order_id") @db.Uuid
+  provider          PaymentProvider
+  method            PaymentMethod
+  status            PaymentStatus   @default(PENDING)
+  amount            Decimal         @db.Decimal(12, 2)
+  refundedAmount    Decimal         @default(0) @map("refunded_amount") @db.Decimal(12, 2)
+  currency          String          @default("BRL") @db.Char(3)
+  /// ID da transação no gateway.
+  providerPaymentId String?         @map("provider_payment_id") @db.VarChar(100)
+  /// Chave de idempotência enviada ao gateway.
+  idempotencyKey    String          @map("idempotency_key") @db.VarChar(100)
+  /// Dados não sensíveis para exibição (QR Pix, últimos 4 dígitos, bandeira).
+  providerData      Json?           @map("provider_data")
+  failureReason     String?         @map("failure_reason") @db.VarChar(500)
+  expiresAt         DateTime?       @map("expires_at") @db.Timestamptz(3)
+  approvedAt        DateTime?       @map("approved_at") @db.Timestamptz(3)
+  createdAt         DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  store Store @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Restrict)
+  order Order @relation(fields: [storeId, orderId], references: [storeId, id], onDelete: Restrict)
+
+  events PaymentEvent[]
+
+  @@unique([storeId, id])
+  @@unique([storeId, idempotencyKey])
+  @@unique([provider, providerPaymentId])
+  @@index([storeId, orderId])
+  @@map("payments")
+}
+
+/// Histórico de transações e caixa de entrada idempotente de webhooks.
+model PaymentEvent {
+  id                String             @id @default(uuid(7)) @db.Uuid
+  tenantId          String             @map("tenant_id") @db.Uuid
+  storeId           String             @map("store_id") @db.Uuid
+  paymentId         String?            @map("payment_id") @db.Uuid
+  provider          PaymentProvider
+  /// ID do evento no gateway — garante processamento único.
+  providerEventId   String?            @map("provider_event_id") @db.VarChar(120)
+  source            PaymentEventSource
+  type              String             @db.VarChar(100)
+  fromStatus        PaymentStatus?     @map("from_status")
+  toStatus          PaymentStatus?     @map("to_status")
+  /// Payload sanitizado (sem dados de cartão).
+  payload           Json?
+  signatureVerified Boolean?           @map("signature_verified")
+  processedAt       DateTime?          @map("processed_at") @db.Timestamptz(3)
+  processingError   String?            @map("processing_error") @db.VarChar(1000)
+  createdAt         DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  store   Store    @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Restrict)
+  payment Payment? @relation(fields: [storeId, paymentId], references: [storeId, id], onDelete: Restrict)
+
+  @@unique([provider, providerEventId])
+  @@index([storeId, paymentId, createdAt])
+  @@map("payment_events")
+}
+
+// -----------------------------------------------------------------------------
+// Entrega
+// -----------------------------------------------------------------------------
+
+/// Zona de entrega. NEIGHBORHOOD: lista de bairros normalizados.
+/// RADIUS: faixa até max_distance_km a partir das coordenadas da loja.
+model DeliveryZone {
+  id                  String           @id @default(uuid(7)) @db.Uuid
+  tenantId            String           @map("tenant_id") @db.Uuid
+  storeId             String           @map("store_id") @db.Uuid
+  name                String           @db.VarChar(120)
+  type                DeliveryZoneType
+  /// Bairros normalizados (minúsculas, sem acentos).
+  neighborhoods       String[]         @default([])
+  city                String?          @db.VarChar(120)
+  maxDistanceKm       Decimal?         @map("max_distance_km") @db.Decimal(8, 3)
+  fee                 Decimal          @db.Decimal(12, 2)
+  minimumOrderAmount  Decimal?         @map("minimum_order_amount") @db.Decimal(12, 2)
+  freeDeliveryFrom    Decimal?         @map("free_delivery_from") @db.Decimal(12, 2)
+  estimatedMinMinutes Int              @map("estimated_min_minutes")
+  estimatedMaxMinutes Int              @map("estimated_max_minutes")
+  isActive            Boolean          @default(true) @map("is_active")
+  position            Int              @default(0)
+  createdAt           DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt           DateTime?        @map("deleted_at") @db.Timestamptz(3)
+
+  store Store @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Cascade)
+
+  deliveries Delivery[]
+
+  @@unique([storeId, id])
+  @@index([storeId, type, isActive])
+  @@index([neighborhoods], type: Gin)
+  @@map("delivery_zones")
+}
+
+model Courier {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  tenantId    String    @map("tenant_id") @db.Uuid
+  /// Conta opcional para o app do entregador.
+  userId      String?   @map("user_id") @db.Uuid
+  name        String    @db.VarChar(160)
+  phone       String    @db.VarChar(20)
+  vehicleType String?   @map("vehicle_type") @db.VarChar(40)
+  isActive    Boolean   @default(true) @map("is_active")
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt   DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  user   User?  @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  deliveries Delivery[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, userId])
+  @@map("couriers")
+}
+
+/// Entrega de um pedido DELIVERY (1:1). Guarda o snapshot do endereço.
+model Delivery {
+  id               String         @id @default(uuid(7)) @db.Uuid
+  tenantId         String         @map("tenant_id") @db.Uuid
+  storeId          String         @map("store_id") @db.Uuid
+  orderId          String         @map("order_id") @db.Uuid
+  courierId        String?        @map("courier_id") @db.Uuid
+  deliveryZoneId   String?        @map("delivery_zone_id") @db.Uuid
+  status           DeliveryStatus @default(PENDING)
+  // Snapshot do endereço de entrega.
+  street           String         @db.VarChar(200)
+  number           String         @db.VarChar(20)
+  complement       String?        @db.VarChar(120)
+  district         String         @db.VarChar(120)
+  city             String         @db.VarChar(120)
+  state            String         @db.Char(2)
+  postalCode       String?        @map("postal_code") @db.VarChar(8)
+  reference        String?        @db.VarChar(255)
+  latitude         Decimal?       @db.Decimal(9, 6)
+  longitude        Decimal?       @db.Decimal(9, 6)
+  distanceKm       Decimal?       @map("distance_km") @db.Decimal(8, 3)
+  fee              Decimal        @db.Decimal(12, 2)
+  estimatedMinutes Int?           @map("estimated_minutes")
+  assignedAt       DateTime?      @map("assigned_at") @db.Timestamptz(3)
+  pickedUpAt       DateTime?      @map("picked_up_at") @db.Timestamptz(3)
+  deliveredAt      DateTime?      @map("delivered_at") @db.Timestamptz(3)
+  failedAt         DateTime?      @map("failed_at") @db.Timestamptz(3)
+  failureReason    String?        @map("failure_reason") @db.VarChar(500)
+  createdAt        DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  store        Store         @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Restrict)
+  order        Order         @relation(fields: [storeId, orderId], references: [storeId, id], onDelete: Cascade)
+  courier      Courier?      @relation(fields: [tenantId, courierId], references: [tenantId, id], onDelete: Restrict)
+  deliveryZone DeliveryZone? @relation(fields: [storeId, deliveryZoneId], references: [storeId, id], onDelete: Restrict)
+
+  @@unique([storeId, orderId])
+  @@index([storeId, status])
+  @@index([courierId, status])
+  @@map("deliveries")
+}
+
+// -----------------------------------------------------------------------------
+// Cupons
+// -----------------------------------------------------------------------------
+
+model Coupon {
+  id                    String       @id @default(uuid(7)) @db.Uuid
+  tenantId              String       @map("tenant_id") @db.Uuid
+  storeId               String       @map("store_id") @db.Uuid
+  /// Sempre em maiúsculas (CHECK no banco).
+  code                  String       @db.VarChar(40)
+  description           String?      @db.VarChar(255)
+  discountType          DiscountType @map("discount_type")
+  /// Percentual (0–100] ou valor fixo em BRL.
+  discountValue         Decimal      @map("discount_value") @db.Decimal(12, 2)
+  /// Teto do desconto percentual.
+  maxDiscountAmount     Decimal?     @map("max_discount_amount") @db.Decimal(12, 2)
+  minimumOrderAmount    Decimal?     @map("minimum_order_amount") @db.Decimal(12, 2)
+  scope                 CouponScope  @default(ORDER)
+  startsAt              DateTime?    @map("starts_at") @db.Timestamptz(3)
+  expiresAt             DateTime?    @map("expires_at") @db.Timestamptz(3)
+  usageLimit            Int?         @map("usage_limit")
+  usageLimitPerCustomer Int?         @map("usage_limit_per_customer")
+  /// Incrementado atomicamente na criação do pedido; decrementado no cancelamento.
+  usageCount            Int          @default(0) @map("usage_count")
+  isActive              Boolean      @default(true) @map("is_active")
+  createdAt             DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt             DateTime?    @map("deleted_at") @db.Timestamptz(3)
+
+  store Store @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Cascade)
+
+  products   CouponProduct[]
+  categories CouponCategory[]
+  usages     CouponUsage[]
+  orders     Order[]
+
+  @@unique([storeId, id])
+  @@unique([storeId, code])
+  @@map("coupons")
+}
+
+model CouponProduct {
+  tenantId  String   @map("tenant_id") @db.Uuid
+  storeId   String   @map("store_id") @db.Uuid
+  couponId  String   @map("coupon_id") @db.Uuid
+  productId String   @map("product_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  store   Store   @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Cascade)
+  coupon  Coupon  @relation(fields: [storeId, couponId], references: [storeId, id], onDelete: Cascade)
+  product Product @relation(fields: [storeId, productId], references: [storeId, id], onDelete: Cascade)
+
+  @@id([couponId, productId])
+  @@index([storeId, productId])
+  @@map("coupon_products")
+}
+
+model CouponCategory {
+  tenantId   String   @map("tenant_id") @db.Uuid
+  storeId    String   @map("store_id") @db.Uuid
+  couponId   String   @map("coupon_id") @db.Uuid
+  categoryId String   @map("category_id") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  store    Store    @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Cascade)
+  coupon   Coupon   @relation(fields: [storeId, couponId], references: [storeId, id], onDelete: Cascade)
+  category Category @relation(fields: [storeId, categoryId], references: [storeId, id], onDelete: Cascade)
+
+  @@id([couponId, categoryId])
+  @@index([storeId, categoryId])
+  @@map("coupon_categories")
+}
+
+model CouponUsage {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  storeId        String   @map("store_id") @db.Uuid
+  couponId       String   @map("coupon_id") @db.Uuid
+  customerId     String   @map("customer_id") @db.Uuid
+  orderId        String   @map("order_id") @db.Uuid
+  discountAmount Decimal  @map("discount_amount") @db.Decimal(12, 2)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  store    Store    @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Restrict)
+  coupon   Coupon   @relation(fields: [storeId, couponId], references: [storeId, id], onDelete: Restrict)
+  customer Customer @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Restrict)
+  order    Order    @relation(fields: [storeId, orderId], references: [storeId, id], onDelete: Cascade)
+
+  @@unique([storeId, orderId])
+  @@index([couponId, customerId])
+  @@map("coupon_usages")
+}
+
+// -----------------------------------------------------------------------------
+// Auditoria (LGPD — registro de operações relevantes)
+// -----------------------------------------------------------------------------
+
+model AuditLog {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  /// NULL para ações de plataforma.
+  tenantId    String?  @map("tenant_id") @db.Uuid
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  /// Ex.: "customer.anonymized", "membership.created", "order.canceled".
+  action      String   @db.VarChar(100)
+  entityType  String   @map("entity_type") @db.VarChar(60)
+  entityId    String?  @map("entity_id") @db.Uuid
+  metadata    Json?
+  ipAddress   String?  @map("ip_address") @db.VarChar(45)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  tenant    Tenant? @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  actorUser User?   @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, createdAt(sort: Desc)])
+  @@index([entityType, entityId])
+  @@map("audit_logs")
+}

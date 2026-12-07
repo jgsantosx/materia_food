@@ -1,0 +1,25 @@
+# =============================================================================
+# Override de DESENVOLVIMENTO.
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d postgres redis
+#
+# • Publica Postgres e Redis em 127.0.0.1 para backend/frontend rodarem no host
+#   com hot reload (npm run dev).
+# • APP_DB_DEV_MODE cria também o banco <APP_DB_NAME>_test (testes de integração)
+#   e permite o shadow database do `prisma migrate dev`.
+#   Atenção: o bootstrap do Postgres só roda quando o volume é criado.
+# =============================================================================
+services:
+  postgres:
+    environment:
+      APP_DB_DEV_MODE: "true"
+    ports:
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5433}:5432"
+
+  redis:
+    ports:
+      - "127.0.0.1:${REDIS_HOST_PORT:-6379}:6379"
+
+  backend:
+    environment:
+      API_DOCS_ENABLED: "true"
+      LOG_LEVEL: debug

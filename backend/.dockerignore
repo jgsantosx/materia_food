@@ -1,0 +1,10 @@
+node_modules
+.next
+coverage
+src/generated
+.env
+.env.*
+!.env.example
+*.log
+Dockerfile
+.dockerignore

@@ -1,0 +1,87 @@
+/*
+ * =============================================================================
+ * Food Commerce — Design tokens (fonte única de cores, raios, sombras e tipografia)
+ * =============================================================================
+ *
+ * Três camadas:
+ *   1. Paleta institucional (--fc-brand-*, escalas). Não use direto em componentes.
+ *   2. Tokens semânticos (--fc-background, --fc-primary...). É o que os componentes usam
+ *      (via utilitários Tailwind: bg-background, text-foreground, bg-primary...).
+ *   3. Escopo da loja virtual ([data-scope="storefront"]): o tema de cada
+ *      estabelecimento sobrescreve SOMENTE os tokens semânticos, SOMENTE dentro do
+ *      wrapper da loja. Painéis e plataforma mantêm sempre a identidade institucional.
+ *
+ * Contraste (WCAG AA):
+ *   • Âmbar é cor de SUPERFÍCIE: texto grafite sobre âmbar = 8,3:1. Texto âmbar sobre
+ *     creme = 2,0:1 (reprovado) — para texto de aviso use --fc-warning-text.
+ *   • Verde #16A34A sobre branco = 3,3:1: só para ícones/indicadores e texto grande.
+ *     Para texto use --fc-success-text (#15803D, 5,0:1).
+ */
+
+:root {
+  /* 1. Paleta institucional ------------------------------------------------ */
+  --fc-brand-graphite: #171717;
+  --fc-brand-amber: #f59e0b;
+  --fc-brand-cream: #fff8ee;
+  --fc-brand-green: #16a34a;
+
+  --fc-graphite-800: #292524;
+  --fc-graphite-600: #57534e;
+  --fc-graphite-300: #d6d3d1;
+  --fc-cream-200: #f3ebde;
+  --fc-cream-300: #e7e1d7;
+  --fc-amber-600: #d97706;
+  --fc-amber-700: #b45309;
+  --fc-amber-100: #fef3c7;
+  --fc-green-700: #15803d;
+  --fc-green-100: #dcfce7;
+  --fc-red-600: #dc2626;
+  --fc-red-700: #b91c1c;
+  --fc-red-100: #fee2e2;
+
+  /* 2. Tokens semânticos ----------------------------------------------------- */
+  --fc-background: var(--fc-brand-cream);
+  --fc-surface: #ffffff;
+  --fc-surface-muted: var(--fc-cream-200);
+  --fc-foreground: var(--fc-brand-graphite);
+  --fc-muted-foreground: var(--fc-graphite-600);
+  --fc-border: var(--fc-cream-300);
+
+  --fc-primary: var(--fc-brand-amber);
+  --fc-primary-hover: var(--fc-amber-600);
+  --fc-primary-foreground: var(--fc-brand-graphite);
+
+  --fc-inverse: var(--fc-brand-graphite);
+  --fc-inverse-foreground: var(--fc-brand-cream);
+
+  --fc-success: var(--fc-brand-green);
+  --fc-success-text: var(--fc-green-700);
+  --fc-success-soft: var(--fc-green-100);
+  --fc-warning-text: var(--fc-amber-700);
+  --fc-warning-soft: var(--fc-amber-100);
+  --fc-danger: var(--fc-red-600);
+  --fc-danger-text: var(--fc-red-700);
+  --fc-danger-soft: var(--fc-red-100);
+
+  --fc-focus-ring: var(--fc-brand-graphite);
+
+  --fc-radius-card: 1.25rem;
+  --fc-radius-control: 9999px;
+  --fc-shadow-card: 0 1px 2px rgb(23 23 23 / 0.06), 0 8px 24px rgb(23 23 23 / 0.06);
+
+  --fc-font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial,
+    "Noto Sans", sans-serif;
+}
+
+/* 3. Escopo da loja virtual ---------------------------------------------------
+ * O layout da loja injeta --store-* a partir do tema validado pelo backend
+ * (store_settings.theme). Sem tema definido, valem os padrões institucionais. */
+[data-scope="storefront"] {
+  --fc-primary: var(--store-primary, var(--fc-brand-amber));
+  --fc-primary-hover: var(--store-primary-hover, var(--fc-amber-600));
+  --fc-primary-foreground: var(--store-primary-foreground, var(--fc-brand-graphite));
+  --fc-background: var(--store-background, var(--fc-brand-cream));
+  --fc-surface: var(--store-surface, #ffffff);
+  --fc-foreground: var(--store-foreground, var(--fc-brand-graphite));
+  --fc-radius-card: var(--store-radius, 1.25rem);
+}

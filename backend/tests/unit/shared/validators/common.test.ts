@@ -4,6 +4,7 @@ import {
   brDocumentSchema,
   compareMoney,
   coordinateSchema,
+  customerPhoneSchema,
   emailSchema,
   hostnameSchema,
   isValidCnpj,
@@ -116,5 +117,21 @@ describe("valores monetários (string decimal, nunca float)", () => {
     expect(compareMoney("0.10", "0.20")).toBe(-1);
     expect(compareMoney("10.00", "9.99")).toBe(1);
     expect(compareMoney("0.30", "0.30")).toBe(0);
+  });
+});
+
+describe("telefone do checkout (normalizado para E.164)", () => {
+  it("aceita os formatos comuns no Brasil e devolve o mesmo valor", () => {
+    for (const input of ["(21) 99999-8888", "21999998888", "+55 21 99999-8888", "5521999998888", " 21 9 9999 8888 "]) {
+      expect(customerPhoneSchema.parse(input)).toBe("+5521999998888");
+    }
+    expect(customerPhoneSchema.parse("(11) 3333-4444")).toBe("+551133334444"); // fixo
+    expect(customerPhoneSchema.parse("+1 415 555 0100")).toBe("+14155550100"); // internacional com +
+  });
+
+  it("recusa número sem DDD, DDD inválido, celular sem o 9 e lixo", () => {
+    for (const input of ["99999-8888", "(01) 99999-8888", "(21) 89999-888", "abc", "", "(21) 19999-8888"]) {
+      expect(customerPhoneSchema.safeParse(input).success, input).toBe(false);
+    }
   });
 });

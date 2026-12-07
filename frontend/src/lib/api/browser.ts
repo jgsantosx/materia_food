@@ -7,12 +7,12 @@ import type { ApiErrorBody, ApiErrorPayload, ApiSuccess, ValidationDetail } from
  */
 
 export type BrowserApiResult<T> =
-  | { ok: true; status: number; data: T }
+  | { ok: true; status: number; data: T; meta?: Record<string, unknown> }
   | { ok: false; status: number; error: ApiErrorPayload };
 
 export async function apiFetch<T>(
   path: string,
-  init: { method?: string; body?: unknown; form?: FormData } = {},
+  init: { method?: string; body?: unknown; form?: FormData; headers?: Record<string, string> } = {},
 ): Promise<BrowserApiResult<T>> {
   let response: Response;
   try {
@@ -22,6 +22,7 @@ export async function apiFetch<T>(
       headers: {
         Accept: "application/json",
         ...(init.body !== undefined ? { "Content-Type": "application/json" } : {}),
+        ...init.headers,
       },
       // FormData: o navegador define o Content-Type multipart com o boundary.
       body: init.form ?? (init.body !== undefined ? JSON.stringify(init.body) : undefined),
@@ -32,7 +33,7 @@ export async function apiFetch<T>(
 
   if (response.status === 204) return { ok: true, status: 204, data: undefined as T };
   const payload = (await response.json().catch(() => null)) as ApiSuccess<T> | ApiErrorBody | null;
-  if (payload && "data" in payload) return { ok: true, status: response.status, data: payload.data };
+  if (payload && "data" in payload) return { ok: true, status: response.status, data: payload.data, meta: payload.meta };
   if (payload && "error" in payload) return { ok: false, status: response.status, error: payload.error };
   return { ok: false, status: response.status, error: { code: "INVALID_RESPONSE", message: "Resposta inesperada do servidor.", requestId: "" } };
 }

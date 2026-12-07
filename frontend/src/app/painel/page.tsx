@@ -117,12 +117,37 @@ export default async function PanelPage() {
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <StatusBadge tone={storeStatus[store.status].tone}>{storeStatus[store.status].label}</StatusBadge>
+                      {membership.permissions.includes("orders.read") ? (
+                        <Link
+                          href={`/painel/lojas/${store.id}/pedidos`}
+                          className="inline-flex min-h-11 items-center rounded-control bg-primary px-4 text-sm font-semibold text-primary-foreground hover:bg-primary-hover"
+                        >
+                          Pedidos
+                        </Link>
+                      ) : null}
                       {membership.permissions.includes("store.read") ? (
                         <Link
                           href={`/painel/lojas/${store.id}/cardapio`}
-                          className="inline-flex min-h-11 items-center rounded-control bg-primary px-4 text-sm font-semibold text-primary-foreground hover:bg-primary-hover"
+                          className="inline-flex min-h-11 items-center rounded-control border border-border bg-surface px-4 text-sm font-semibold hover:bg-surface-muted"
                         >
                           Cardápio
+                        </Link>
+                      ) : null}
+                      {membership.permissions.includes("store.read") ? (
+                        <Link
+                          href={`/painel/lojas/${store.id}/entrega`}
+                          className="inline-flex min-h-11 items-center rounded-control border border-border bg-surface px-4 text-sm font-semibold hover:bg-surface-muted"
+                        >
+                          Entrega
+                        </Link>
+                      ) : null}
+                      {store.status === "ACTIVE" || store.status === "PAUSED" ? (
+                        <Link
+                          href={`/loja/${store.slug}`}
+                          target="_blank"
+                          className="inline-flex min-h-11 items-center rounded-control px-3 text-sm font-semibold underline"
+                        >
+                          Ver loja
                         </Link>
                       ) : null}
                     </div>
@@ -135,7 +160,7 @@ export default async function PanelPage() {
       })}
 
       <footer className="mt-auto text-center text-xs text-muted-foreground">
-        Pedidos, KDS e configurações completas da loja serão liberados nas próximas fases.
+        KDS, entregadores, relatórios e pagamento online serão liberados nas próximas fases.
       </footer>
     </div>
   );

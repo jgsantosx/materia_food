@@ -1,11 +1,11 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
-import { BrandMark } from "@/components/brand-mark";
 import { Alert } from "@/components/ui/alert";
 import { fetchAsUser, fetchMe } from "@/lib/api/session";
 import type { Category, OptionGroup, Product, StoreDetails } from "@/lib/api/types";
+
+import { StorePanelShell } from "../panel-shell";
 
 import { CatalogManager } from "./catalog-manager";
 
@@ -56,17 +56,7 @@ export default async function CatalogPage({ params }: { params: Promise<{ storeI
 
   const permissions = new Set(membership.permissions);
   return (
-    <div className="mx-auto flex min-h-dvh w-full max-w-4xl flex-col gap-6 px-4 pb-12 pt-[max(1.25rem,env(safe-area-inset-top))] sm:px-6">
-      <header className="flex items-center justify-between gap-3">
-        <BrandMark />
-        <Link href="/painel" className="inline-flex min-h-11 items-center rounded-control px-3 text-sm font-semibold hover:bg-surface-muted">
-          ← Painel
-        </Link>
-      </header>
-      <div>
-        <p className="text-sm text-muted-foreground">{membership.tenant.name}</p>
-        <h1 className="text-2xl font-bold tracking-tight">Cardápio · {store.data.name}</h1>
-      </div>
+    <StorePanelShell storeId={storeId} storeName={store.data.name} tenantName={membership.tenant.name} section="cardapio" permissions={membership.permissions}>
       <CatalogManager
         store={store.data}
         categories={categories.ok ? categories.data : []}
@@ -78,7 +68,7 @@ export default async function CatalogPage({ params }: { params: Promise<{ storeI
           settings: permissions.has("store.settings.manage"),
         }}
       />
-    </div>
+    </StorePanelShell>
   );
 }
 

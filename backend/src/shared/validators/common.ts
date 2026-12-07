@@ -184,3 +184,27 @@ export function optionalText(max: number) {
     .transform((value) => (value === "" ? null : value))
     .nullable();
 }
+
+/**
+ * Telefone digitado no checkout, em qualquer formato comum no Brasil —
+ * "(21) 99999-8888", "21999998888", "+55 21 99999-8888" — normalizado para
+ * E.164 (+5521999998888). Números internacionais com "+" também são aceitos.
+ */
+export const customerPhoneSchema = z
+  .string()
+  .trim()
+  .max(30)
+  .transform((value, context) => {
+    const international = value.startsWith("+");
+    const digits = value.replace(/\D/g, "");
+    let e164: string | null = null;
+    if (international && /^[1-9]\d{7,14}$/.test(digits)) e164 = `+${digits}`;
+    else if (!international && /^[1-9]{2}9?\d{8}$/.test(digits)) e164 = `+55${digits}`;
+    else if (!international && /^55[1-9]{2}9?\d{8}$/.test(digits)) e164 = `+${digits}`;
+    if (!e164 || (e164.startsWith("+55") && !/^\+55[1-9]{2}(?:9\d{8}|[2-5]\d{7})$/.test(e164))) {
+      context.addIssue({ code: "custom", message: "informe um telefone com DDD, ex.: (21) 99999-8888" });
+      return z.NEVER;
+    }
+    return e164;
+  })
+  .meta({ type: "string", example: "(21) 99999-8888", description: "Telefone com DDD; normalizado para E.164" });

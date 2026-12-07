@@ -86,6 +86,8 @@ export interface StoreDetails {
   name: string;
   slug: string;
   status: StoreStatus;
+  /** Fuso IANA da loja (ex.: America/Sao_Paulo): horários do painel são mostrados nele. */
+  timezone: string;
   description: string | null;
   logoUrl: string | null;
   bannerUrl: string | null;
@@ -219,6 +221,213 @@ export interface PublicMenu {
     acceptsPickup: boolean;
     minimumOrderAmount: Money;
     defaultPreparationMinutes: number;
+    deliveryFeeMode: DeliveryFeeMode;
+    acceptedPaymentMethods: PaymentMethod[];
+    pickupInstructions: string | null;
   };
   categories: PublicCategory[];
+}
+
+// --- Carrinho, checkout e pedidos (Fase 4) ------------------------------------
+
+export type FulfillmentType = "DELIVERY" | "PICKUP";
+export type PaymentMethod = "CASH" | "CARD_IN_PERSON" | "PIX_IN_PERSON" | "PIX_ONLINE" | "CREDIT_CARD_ONLINE";
+export type DeliveryFeeMode = "NEIGHBORHOOD" | "DISTANCE";
+export type OrderStatus =
+  | "PENDING_PAYMENT"
+  | "PAYMENT_FAILED"
+  | "PLACED"
+  | "CONFIRMED"
+  | "PREPARING"
+  | "READY"
+  | "OUT_FOR_DELIVERY"
+  | "DELIVERED"
+  | "CANCELED"
+  | "REJECTED";
+
+export interface LineIssue {
+  code: string;
+  message: string;
+  groupId?: string;
+  optionId?: string;
+}
+
+export interface CartItem {
+  id: string;
+  productId: string;
+  productName: string;
+  thumbnailUrl: string | null;
+  quantity: number;
+  notes: string | null;
+  options: Array<{ optionId: string; groupName: string; name: string; quantity: number; unitPrice: Money | null }>;
+  unitPrice: Money | null;
+  totalPrice: Money | null;
+  previousUnitPrice: Money | null;
+  issues: LineIssue[];
+}
+
+export interface Cart {
+  items: CartItem[];
+  itemsCount: number;
+  subtotal: Money;
+  isValid: boolean;
+}
+
+export interface CheckoutIssue {
+  code: string;
+  message: string;
+}
+
+export interface CheckoutPreview {
+  cart: Cart;
+  fulfillmentType: FulfillmentType;
+  subtotal: Money;
+  discountTotal: Money;
+  deliveryFee: Money;
+  total: Money;
+  minimumOrderAmount: Money;
+  estimatedMinutes: number;
+  deliveryZone: { name: string; estimatedMinMinutes: number; estimatedMaxMinutes: number } | null;
+  canPlaceOrder: boolean;
+  issues: CheckoutIssue[];
+}
+
+export interface OrderItem {
+  productId: string;
+  name: string;
+  quantity: number;
+  notes: string | null;
+  unitPrice: Money;
+  optionsTotal: Money;
+  totalPrice: Money;
+  options: Array<{ groupName: string; name: string; quantity: number; unitPrice: Money }>;
+}
+
+interface OrderAmounts {
+  subtotal: Money;
+  discountTotal: Money;
+  deliveryFee: Money;
+  total: Money;
+  changeFor: Money | null;
+}
+
+export interface OrderTracking extends OrderAmounts {
+  number: number;
+  status: OrderStatus;
+  fulfillmentType: FulfillmentType;
+  paymentMethod: PaymentMethod;
+  paymentStatus: string;
+  customerFirstName: string;
+  items: OrderItem[];
+  notes: string | null;
+  estimatedMinutes: number | null;
+  deliveryArea: { district: string; city: string } | null;
+  canCancel: boolean;
+  cancellationReason: string | null;
+  timeline: Array<{ status: OrderStatus; at: string }>;
+  createdAt: string;
+  store: {
+    name: string;
+    slug: string;
+    phone: string | null;
+    whatsappNumber: string | null;
+    address: Record<string, string | null>;
+    pickupInstructions: string | null;
+  };
+}
+
+export interface PlacedOrder {
+  order: OrderTracking;
+  trackingToken: string;
+  replayed: boolean;
+}
+
+export interface OrderListItem {
+  id: string;
+  number: number;
+  version: number;
+  status: OrderStatus;
+  fulfillmentType: FulfillmentType;
+  paymentMethod: PaymentMethod;
+  paymentStatus: string;
+  customerName: string;
+  district: string | null;
+  total: Money;
+  itemsCount: number;
+  items: OrderItem[];
+  notes: string | null;
+  estimatedMinutes: number | null;
+  createdAt: string;
+  allowedTransitions: OrderStatus[];
+}
+
+export interface StaffOrder extends OrderAmounts {
+  id: string;
+  number: number;
+  version: number;
+  status: OrderStatus;
+  fulfillmentType: FulfillmentType;
+  paymentMethod: PaymentMethod;
+  paymentStatus: string;
+  customer: { id: string; name: string; phone: string | null };
+  items: OrderItem[];
+  notes: string | null;
+  estimatedMinutes: number | null;
+  delivery: {
+    status: string;
+    zoneName: string | null;
+    fee: Money;
+    distanceKm: string | null;
+    district: string;
+    city: string;
+    address: Record<string, string | null> | null;
+  } | null;
+  payments: Array<{ id: string; provider: string; method: string; status: string; amount: Money; approvedAt: string | null; createdAt: string }>;
+  history: Array<{ fromStatus: OrderStatus | null; toStatus: OrderStatus; actorType: string; actorName: string; reason: string | null; createdAt: string }>;
+  allowedTransitions: OrderStatus[];
+  cancellationReason: string | null;
+  createdAt: string;
+}
+
+export interface StoreSettings {
+  isOrderingEnabled: boolean;
+  acceptsDelivery: boolean;
+  acceptsPickup: boolean;
+  deliveryFeeMode: DeliveryFeeMode;
+  minimumOrderAmount: Money;
+  defaultPreparationMinutes: number;
+  autoAcceptOrders: boolean;
+  acceptedPaymentMethods: PaymentMethod[];
+  pickupInstructions: string | null;
+  warnings: string[];
+}
+
+export interface DeliveryZone {
+  id: string;
+  name: string;
+  type: "NEIGHBORHOOD" | "RADIUS";
+  neighborhoods: string[];
+  city: string | null;
+  maxDistanceKm: string | null;
+  fee: Money;
+  minimumOrderAmount: Money | null;
+  freeDeliveryFrom: Money | null;
+  estimatedMinMinutes: number;
+  estimatedMaxMinutes: number;
+  isActive: boolean;
+}
+
+export interface CustomerSummary {
+  id: string;
+  name: string;
+  phone: string | null;
+  ordersCount: number;
+  totalSpent: Money;
+  lastOrderAt: string | null;
+  createdAt: string;
+}
+
+export interface CustomerDetail extends CustomerSummary {
+  addresses: Array<{ id: string; street: string; number: string; complement: string | null; district: string; city: string; state: string; postalCode: string | null; reference: string | null; lastUsedAt: string }>;
+  recentOrders: Array<{ id: string; number: number; status: OrderStatus; total: Money; fulfillmentType: FulfillmentType; createdAt: string }>;
 }

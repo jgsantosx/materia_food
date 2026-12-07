@@ -59,6 +59,12 @@
 | D20 | **Processamento de imagens** (Fase 3) | Guardar o arquivo enviado como veio; otimizador do Next na hora de exibir; serviço externo (Cloudinary, imgix) | **`sharp` 0.35 no backend: toda imagem é decodificada e regravada como WebP** (grande + miniatura `.sm.webp`), com rotação do EXIF aplicada e **todos os metadados removidos**. Motivos: o arquivo original pode trazer GPS/aparelho (LGPD) ou ser um "poliglota" imagem+HTML; WebP reduz muito o peso no celular; o formato é decidido pelos bytes, não pela extensão. O `sharp` já vinha instalado como dependência opcional do Next (mesmo binário pré-compilado, sem node-gyp); agora está declarado com versão exata. Serviço externo adicionaria custo e outro operador de dados. Verificado na imagem Alpine standalone. |
 | D21 | **Armazenamento de arquivos** (Fase 3) | S3/MinIO desde já; imagens no banco | **Disco local atrás da interface `StorageDriver`** (`src/lib/storage.ts`), volume Docker `media_data`, servido por `GET /api/v1/public/media/{chave}` com `Cache-Control: immutable` (cada imagem nova recebe chave nova). Uma VPS com uma instância não precisa de object storage; com várias instâncias ou CDN, entra um adaptador S3 sem mudar os módulos. Imagens no banco incham backups e o pool de conexões. |
 | D22 | **Cache do cardápio público** (Fase 3) | Sem cache; apagar a chave após cada escrita | **Cache do agregado do cardápio com invalidação por versão** (Redis; memória local sem Redis). O leitor lê a versão antes do banco e grava na chave daquela versão; cada escrita no catálogo incrementa a versão após o commit. Isso elimina a corrida "apaga e o leitor atrasado regrava o dado velho". Status da loja e pausa de pedidos ficam **fora** do cache (lidos a cada requisição). |
+| D23 | **Sessão do visitante** (Fase 4) | Carrinho no `localStorage`; exigir conta para comprar | **Sessão anônima no servidor** (`guest_sessions`): cookie `fc_guest` HttpOnly (`__Host-fc_guest` em HTTPS) com token de 256 bits guardado como HMAC, validade deslizante de 30 dias, criada **só na primeira gravação** no carrinho (ler o cardápio não cria nada). O carrinho é único por `(loja, sessão)`, então nunca mistura lojas, e o preço é sempre recalculado no servidor. Carrinho no navegador permitiria adulterar itens e não sobreviveria à troca de dispositivo do mesmo cookie; exigir conta contraria o requisito de compra sem cadastro. |
+| D24 | **Criação do pedido** (Fase 4) | Frontend envia os itens no checkout; idempotência só por chave | **O pedido nasce do carrinho do servidor** (o corpo traz só cliente, modalidade, endereço, pagamento e `expectedTotal`). `Idempotency-Key` única por loja + `request_hash` (SHA-256 do corpo canônico): mesma chave e mesmo corpo **da mesma sessão** devolvem o pedido original (`200` + `Idempotent-Replayed: true`); qualquer outra combinação → `409 IDEMPOTENCY_KEY_REUSED`. A linha do carrinho é travada (`SELECT … FOR UPDATE`) e a chave é conferida de novo depois do lock, o que serializa dois envios simultâneos. Se o total recalculado diferir do `expectedTotal` que o cliente viu, `409 TOTAL_CHANGED` e nada é criado. |
+| D25 | **Token de acompanhamento** (Fase 4) | Token aleatório devolvido uma única vez | **Token derivado:** `HMAC(AUTH_SECRET, "order-tracking:v1:" + orderId)` (256 bits, base64url); o banco guarda só o HMAC do token. Assim a **repetição idempotente devolve o mesmo link** (a primeira resposta pode ter se perdido na rede) sem guardar o token em claro. É imprevisível sem o segredo. Consequência: trocar o `AUTH_SECRET` invalida os links de acompanhamento, como já acontece com sessões e links por e-mail. A consulta é `POST` com o token no corpo, no escopo do slug da loja (o RLS exige o tenant), e a página o recebe no fragmento (`#token=`). |
+| D26 | **Zonas de entrega antecipadas** (Fase 4) | Taxa fixa até a Fase 5 | **Zonas por bairro e por raio já na Fase 4**, porque o checkout precisa calcular a taxa e recusar endereço fora da área. Entregadores, atribuição e status da entrega continuam na Fase 5. Bairros são comparados normalizados (sem acento, minúsculas) e guardados como o lojista digitou. Raio: haversine até as coordenadas da loja, vale a **menor** faixa que cobre o endereço; sem geocodificação, o modo por raio pede a localização do aparelho. |
+| D27 | **Pagamento presencial** (Fase 4) | Só o status no pedido | **Registro em `payments` desde já** (provedor `MANUAL`, chave idempotente `order:{id}`), com cada mudança gravada em `payment_events`: criado `PENDING` com o pedido, `APPROVED` quando o pedido é concluído (a equipe recebeu na entrega/retirada) e `CANCELED` se o pedido for cancelado/recusado. A Fase 6 acrescenta os gateways online na mesma estrutura. Pedido com total zero não gera pagamento. |
+| D28 | **Atualização das telas** (Fase 4) | WebSocket/SSE já na Fase 4 | **Polling** (painel a cada 10 s, acompanhamento do cliente a cada 15 s, só com a aba visível). É suficiente para o volume de uma loja e não exige infraestrutura nova; o SSE da Fase 5 (D13) substitui o polling no KDS e no quadro de pedidos. |
 
 ### Versões fixadas (dez/2026)
 
@@ -182,10 +188,11 @@ Regras:
 | `products` | CRUD, preço/promoção (Decimal), SKU único por loja, disponibilidade e estoque (equipe operacional), destaque/mais vendido, fotos (até 10, capa = primeira), vínculo com grupos de adicionais | 3 |
 | `option-groups` | Grupos de adicionais reutilizáveis (mínimo/máximo de escolhas), opções com preço adicional e quantidade máxima, esgotar/reativar opção | 3 |
 | `media` | Validação e conversão de imagens (`sharp`), chaves geradas pelo servidor, leitura pública | 3 |
-| `customers` | Clientes do tenant, endereços, identificação no guest checkout, anonimização (LGPD) | 4 |
-| `carts` | Carrinho de visitante (sessão guest) ou cliente, revalidação de preço/disponibilidade | 4 |
-| `orders` | Criação (idempotente), cálculo no servidor, snapshot, máquina de estados, histórico, acompanhamento por token | 4 |
-| `delivery` | Zonas (bairro/raio), cálculo de taxa, entregadores, atribuição, status da entrega | 5 |
+| `guest` | Sessão anônima do visitante (cookie HttpOnly), criação preguiçosa, limpeza de sessões expiradas | 4 |
+| `customers` | Clientes do tenant (find-or-create pelo telefone no checkout), endereços lembrados, consulta pela equipe. Exportação/anonimização (LGPD) na Fase 5 | 4 / 5 |
+| `carts` | Carrinho por loja + sessão de visitante, revalidação de preço/disponibilidade/estoque a cada leitura, aviso de preço alterado | 4 |
+| `orders` | Revisão (`preview`), criação idempotente, cálculo no servidor (`pricing.ts`, funções puras), snapshot, máquina de estados (`order-state.ts`), histórico, acompanhamento e cancelamento por token, quadro da equipe | 4 |
+| `delivery` | Zonas (bairro/raio) e cálculo de taxa (`delivery-fee.ts`, funções puras) na Fase 4; entregadores, atribuição e status da entrega na Fase 5 | 4 / 5 |
 | `kitchen` | Fila do KDS, atualização de preparo, stream em tempo real, comanda para impressão | 5 |
 | `coupons` | Cupons, validação, contabilização de uso com concorrência segura | 5 |
 | `payments` | Porta de gateway, pagamento presencial, Mercado Pago (Pix/cartão), webhooks, reembolsos | 1ª parte: 4 · gateways: 6 |
@@ -255,8 +262,9 @@ Esses invariantes são cobertos pelos testes de integração já na Fase 1.
 - **Customer** é único por `(tenant, phone)`. O guest checkout faz *find-or-create* pelo telefone, mas **nenhum endpoint público devolve dados já cadastrados** a partir de um telefone digitado.
 - **Cart** é único por `(store, guest_session)` e por `(store, customer)`. Ao virar pedido, o carrinho é apagado na mesma transação (o pedido guarda o snapshot). Não há preço "de cobrança" no carrinho: `unit_price_snapshot` serve só para avisar "o preço mudou".
 - **Order.number** é sequencial por loja, gerado com `UPDATE stores SET order_sequence = order_sequence + 1 RETURNING` dentro da transação do pedido.
-- **Order.tracking_token_hash**: o token (256 bits, base64url) é devolvido uma única vez na criação; o banco guarda só o hash.
-- **Order.idempotency_key + request_hash**: repetir a mesma chave com o mesmo payload devolve o pedido original; a mesma chave com payload diferente → `409`.
+- **Order.tracking_token_hash**: o token (256 bits, base64url) é derivado do ID do pedido com HMAC (D25) e o banco guarda só o HMAC dele; a repetição idempotente devolve o mesmo token.
+- **Order.idempotency_key + request_hash**: repetir a mesma chave com o mesmo payload, na mesma sessão de visitante, devolve o pedido original; a mesma chave com payload diferente (ou de outra sessão) → `409`.
+- **delivery_zones.neighborhoods** guarda os bairros como o lojista digitou; a comparação com o endereço é feita na aplicação, normalizada (sem acento, minúsculas). O volume (até 100 zonas por loja) não justifica índice.
 
 ---
 
@@ -331,7 +339,7 @@ Regras de vínculo:
                       │ webhook aprovado      │
  checkout presencial  ▼                       ▼
  ───────────────► PLACED ──aceite──► CONFIRMED ─► PREPARING ─► READY ─┬─► OUT_FOR_DELIVERY ─► DELIVERED
-                      │ (auto-aceite pula PLACED)                      └─(retirada)────────────► DELIVERED
+                      │ (auto-aceite: SYSTEM aceita na hora)           └─(retirada)────────────► DELIVERED
                       ├──► REJECTED
                       └──► CANCELED ◄── (de qualquer estado não terminal, com regras abaixo)
 ```
@@ -344,12 +352,14 @@ Regras de vínculo:
 | `PLACED → CONFIRMED` | `orders.accept` | |
 | `PLACED → REJECTED` | `orders.accept` | motivo obrigatório |
 | `CONFIRMED → PREPARING → READY` | `orders.prepare` | |
-| `READY → OUT_FOR_DELIVERY` | `orders.dispatch` | só `DELIVERY`; exige entregador atribuído |
+| `READY → OUT_FOR_DELIVERY` | `orders.dispatch` | só `DELIVERY`; a partir da Fase 5, exige entregador atribuído |
 | `READY → DELIVERED` | `orders.dispatch` | só `PICKUP` (retirado no balcão) |
 | `OUT_FOR_DELIVERY → DELIVERED` | `orders.dispatch` | |
-| `* → CANCELED` | cliente (só `PENDING_PAYMENT`/`PLACED`), staff `orders.cancel` | motivo obrigatório para staff; estorno automático se pago online (Fase 6); libera uso de cupom |
+| `* → CANCELED` | cliente (só `PENDING_PAYMENT`/`PLACED`), staff `orders.cancel` | motivo obrigatório para staff; devolve o estoque baixado; estorno automático se pago online (Fase 6); libera uso de cupom (Fase 5) |
 
-Toda transição: (1) valida a tabela acima; (2) `UPDATE ... WHERE id = ? AND status = ? AND version = ?` (o conflito vira `409`); (3) grava `order_status_history` (de, para, ator, usuário, motivo) na **mesma transação**; (4) publica o evento `order.status_changed` após o commit.
+Toda transição: (1) valida a tabela acima (`409 INVALID_STATUS_TRANSITION`); (2) `UPDATE ... WHERE id = ? AND status = ? AND version = ?`, com a versão que a tela mostrava quando enviada (`409 ORDER_VERSION_CONFLICT`); (3) grava `order_status_history` (de, para, ator, usuário, motivo) na **mesma transação**, junto com os carimbos de tempo, o status da entrega e os registros de pagamento; (4) a partir da Fase 5, publica o evento `order.status_changed` após o commit (KDS/SSE). Com auto-aceite, o histórico registra `PLACED` (cliente) e, em seguida, `CONFIRMED` (sistema, "Aceite automático").
+
+O papel `DELIVERY` só vê os pedidos atribuídos a ele (até a Fase 5, nenhum). Telefone e endereço completo do cliente aparecem só para quem tem `customers.read` ou `orders.dispatch`; a cozinha vê nome, bairro e itens.
 
 ---
 
@@ -363,7 +373,7 @@ Toda transição: (1) valida a tabela acima; (2) `UPDATE ... WHERE id = ? AND st
 6. Taxa de entrega pela zona (bairro ou raio), com frete grátis acima de `free_delivery_from`.
 7. `total = subtotal − desconto + taxa` (também garantido por CHECK no banco).
 
-Valores enviados pelo cliente são ignorados. O frontend envia apenas `productId`, `quantity`, `options[{optionId, quantity}]`, `notes`, cupom, modalidade, endereço e forma de pagamento.
+Valores enviados pelo cliente são ignorados. O frontend envia ao carrinho apenas `productId`, `quantity`, `options[{optionId, quantity}]` e `notes`; no checkout, cliente, modalidade, endereço, forma de pagamento (cupom na Fase 5) e o `expectedTotal` que ele viu na revisão, usado só para detectar mudança (`409 TOTAL_CHANGED`), nunca como valor. O mesmo cálculo serve a revisão (`POST /checkout/preview`) e a criação do pedido, e o estoque é baixado na transação do pedido com `UPDATE … WHERE stock_quantity >= qtd` (duas compras do último item não passam juntas). Na Fase 4 o desconto é sempre zero.
 
 ---
 
@@ -373,15 +383,18 @@ Valores enviados pelo cliente são ignorados. O frontend envia apenas `productId
 - Credenciais do gateway **por loja** (cada estabelecimento recebe na própria conta), armazenadas criptografadas (AES-256-GCM com chave em variável de ambiente). O modelo entra na Fase 6.
 - Webhook: `POST /api/v1/webhooks/mercado-pago/{storeId}` → validação da assinatura (`x-signature` HMAC) → gravação em `payment_events` (único por evento) → **consulta do pagamento na API do gateway** → transição do pedido em transação → resposta `200` rápida. Evento repetido é reconhecido e ignorado.
 - Nunca se marca pagamento como aprovado por informação do frontend.
+- **Fase 4 (presencial):** dinheiro (com troco), cartão e Pix na entrega/retirada; a loja escolhe quais aceita. O registro `MANUAL` e seus eventos seguem D27; só a equipe, ao concluir o pedido, faz o pagamento virar `APPROVED`.
 
 ---
 
 ## 12. Entrega
 
 - `store_settings.delivery_fee_mode`: `NEIGHBORHOOD` ou `DISTANCE`.
-- **Por bairro:** `delivery_zones.neighborhoods text[]` normalizado (minúsculas, sem acento), índice GIN.
+- **Por bairro:** `delivery_zones.neighborhoods text[]`, comparado normalizado (minúsculas, sem acento) com o bairro e, se informada, a cidade da zona. Um mesmo bairro não pode estar em duas zonas ativas da mesma cidade, ou quando uma delas não define cidade (`409 NEIGHBORHOOD_CONFLICT`).
 - **Por raio:** faixas com `max_distance_km`; a distância (haversine) vai das coordenadas da loja às do endereço. Sem geocodificação configurada, o modo por raio exige coordenadas do dispositivo. A interface `Geocoder` fica pronta para um provedor de mapas futuro.
 - Retirada: sem `deliveries`; instruções em `store_settings.pickup_instructions`.
+- Pedido mínimo efetivo = o maior entre o da loja e o da zona. Frete grátis quando o subtotal atinge `free_delivery_from`. Previsão = preparo da loja + tempo máximo da zona.
+- As configurações avisam (`warnings`) quando a entrega está ligada sem zona ativa do modo escolhido, ou no modo por distância sem coordenadas da loja.
 
 ---
 
@@ -393,11 +406,11 @@ Valores enviados pelo cliente são ignorados. O frontend envia apenas `productId
 | Sucesso | `{ "data": ..., "meta"?: {...} }` |
 | Erro | `{ "error": { "code", "message", "details"?, "requestId" } }` |
 | Status | 200, 201 (+`Location`), 204, 400 validação, 401, 403, 404, 409 conflito/idempotência, 413, 415, 422 regra de negócio, 429 (+`Retry-After`), 500, 503 |
-| Paginação | `?page=1&pageSize=20` (máx. 100) → `meta: { page, pageSize, total, totalPages }`; cursor em listas de alto volume (pedidos/KDS) |
+| Paginação | `?page=1&pageSize=20` (máx. 100) → `meta: { page, pageSize, total, totalPages }`. Pedidos também usam páginas (o quadro lê só os ativos); cursor fica para o histórico de alto volume, se a medição pedir |
 | Filtros/ordenação | Query params validados por whitelist; `sort=-createdAt` |
 | Dinheiro | String decimal com 2 casas: `"29.90"` |
 | Datas | ISO-8601 UTC |
-| Idempotência | Header `Idempotency-Key` (obrigatório em `POST /orders` e na criação de pagamentos) |
+| Idempotência | Header `Idempotency-Key` (16–100 caracteres `[A-Za-z0-9_-]`; obrigatório em `POST /orders` e na criação de pagamentos). Repetição → `200` + `Idempotent-Replayed: true` |
 | Rastreamento | Header `x-request-id` (aceito do cliente se válido, ou gerado) em toda resposta e log |
 | Uploads | `multipart/form-data` com um arquivo no campo `file` (+ campos de texto); 415 se não for multipart, 413 acima de 8 MB, 422 `INVALID_IMAGE` se o conteúdo não for JPEG/PNG/WebP válido |
 | Reordenação | `PUT .../order` com a **lista completa** de IDs na nova ordem (422 `ORDER_MISMATCH` se faltar, sobrar ou repetir) |
@@ -426,14 +439,20 @@ Valores enviados pelo cliente são ignorados. O frontend envia apenas `productId
   | Troca de senha por usuário | 10 a cada 15 min |
   | Novas empresas por usuário · convites por empresa | 5 por dia · 50 por hora |
   | Envio de imagens por loja | 200 por hora |
+  | Novas sessões de visitante por IP | 60 por hora |
+  | Escritas no carrinho por sessão | 300 por hora |
+  | Revisão do checkout por sessão | 120 por hora |
+  | Pedidos por sessão · por IP | 10 · 30 por hora |
+  | Acompanhamento por IP · cancelamento pelo cliente por IP | 120 a cada 15 min · 20 por hora |
 
 - **IP do cliente:** `TRUSTED_PROXY_HOPS` (padrão 1) define quantos proxies confiáveis adicionam `X-Forwarded-For`; vale o N-ésimo IP a partir da direita. **Limitação conhecida até a Fase 7:** o Next só preenche o cabeçalho quando ele não vem, e o rewrite `/api/*` do frontend o repassa como recebido. Sem um proxy de borda que reescreva o `X-Forwarded-For` (o Caddy da Fase 7), um cliente com acesso direto às portas consegue forjar o IP e contornar os limites **por IP**. Os limites por conta/e-mail continuam valendo. Por isso o compose publica as portas só em `127.0.0.1`, e o backend não deve ser exposto diretamente.
 - **Uploads (Fase 3):** limite real de bytes no fluxo (não só no `Content-Length`); formato pela assinatura dos bytes **e** pelo decodificador; teto de 40 megapixels decodificados (bomba de descompressão); mínimo 200×200 px; imagem sempre regravada em WebP sem metadados; nome e `Content-Type` enviados são ignorados; a chave do arquivo é um UUID gerado pelo servidor e a rota pública só aceita chaves no formato exato (`stores/{uuid}/{products|categories|branding}/{uuid}(.sm).webp`), servidas com `Content-Security-Policy: default-src 'none'; sandbox`. O arquivo é gravado antes da transação e apagado se ela falhar; a imagem anterior só é apagada depois do commit. CSRF vale para multipart (mesma checagem de origem).
+- **Loja virtual (Fase 4):** sessão de visitante em cookie HttpOnly/SameSite=Lax (`__Host-` e Secure em HTTPS), token guardado como HMAC; carrinho e pedidos presos à loja do slug e à sessão; o acompanhamento só mostra primeiro nome, bairro/cidade, itens e valores (nada de telefone ou endereço completo); um token inválido responde 404 sem distinguir "não existe" de "outra loja". Nenhum endpoint público procura cliente pelo telefone.
 - **Cardápio público:** o tenant vem do slug resolvido no servidor; lojas em rascunho, desativadas ou de empresa suspensa respondem 404; SKU, estoque, posições e itens excluídos nunca saem na resposta. Os preços exibidos são informativos: o pedido (Fase 4) recalcula tudo no servidor.
 - **Cabeçalhos:** `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, CSP restritiva nas respostas da API, HSTS em produção.
 - **Logs:** JSON estruturado, redação automática (`password`, `token`, `authorization`, `cookie`, `secret`, `cpf`, `card`...), sem corpo de requisição. Telefone e endereço não são logados.
 - **Segredos:** só em variáveis de ambiente, validadas no boot (o processo não sobe com configuração inválida).
-- **LGPD:** minimização (o checkout pede só nome, telefone e endereço), `customers.anonymized_at` com rotina de anonimização (nome/telefone/e-mail substituídos; pedidos mantidos para fins fiscais), exportação de dados do titular, `audit_logs` para operações sensíveis, retenção configurável (sessões e eventos de webhook expirados são removidos por job).
+- **LGPD:** minimização (o checkout pede só nome, telefone e endereço; os dados lembrados para o próximo pedido ficam **só no aparelho**, por escolha do cliente), `customers.anonymized_at` com rotina de anonimização (nome/telefone/e-mail substituídos; pedidos mantidos para fins fiscais), exportação de dados do titular, `audit_logs` para operações sensíveis, retenção configurável (sessões e eventos de webhook expirados são removidos por job).
 
 ---
 
@@ -500,6 +519,17 @@ Fatos verificados na implementação que influenciam as próximas fases:
 - **Logo e banner** foram antecipados para esta fase (usam o mesmo pipeline de imagens e aparecem no cardápio). A edição do **tema** (cores) continua na Fase 5; até lá a loja usa a identidade padrão.
 - **Endpoint público sem rate limit próprio:** o cache e o ETag absorvem leituras repetidas; limites por IP na borda entram com o Caddy (Fase 7), quando o IP do cliente passa a ser confiável.
 
+## 17.3 Notas de implementação (Fase 4)
+
+- **UUID v7 monotônico.** Itens do pedido criados no mesmo milissegundo saíam fora de ordem com UUID v7 puramente aleatório. `shared/database/ids.ts` usa um contador de 12 bits dentro do milissegundo (RFC 9562, método 1), então a ordem por `id` é a ordem de criação no processo.
+- **Acompanhamento e RLS.** `orders` tem RLS; uma busca global pelo hash do token exigiria uma função `SECURITY DEFINER`. Em vez disso, a rota é escopada pela loja (`/public/stores/{slug}/orders/track`): o slug resolve o tenant e a busca roda dentro de `withTenant`.
+- **Estoque e cache.** Baixar estoque num pedido (ou devolvê-lo num cancelamento) invalida o cache do cardápio **depois do commit**, como pedia a nota da Fase 3.
+- **Carrinho revalidado a cada leitura.** Cada item volta com `issues` (esgotado, opção removida, mínimo/máximo do grupo, estoque) e `previousUnitPrice` quando o preço mudou desde que entrou. Itens idênticos (produto + adicionais + observação) somam quantidade. Limites: 30 linhas, 99 unidades por linha. Carrinho expirado (30 dias) é apagado na leitura.
+- **Cliente pelo telefone.** O telefone é normalizado para E.164 (`(21) 99999-8888`, `21999998888` e `+55 21 99999-8888` são o mesmo cliente). O nome do cadastro não é sobrescrito por um pedido posterior; o pedido guarda o nome digitado (snapshot). Até 20 endereços lembrados por cliente.
+- **Frontend sem cálculo.** A loja mostra uma prévia do preço no detalhe do produto (centavos inteiros, sem float), mas carrinho, revisão e pedido exibem só valores devolvidos pela API. A `Idempotency-Key` é gerada no navegador e reaproveitada enquanto o corpo do pedido não muda (duplo clique ou nova tentativa após falha de rede não duplicam o pedido).
+- **Horários no fuso da loja.** As páginas do painel renderizadas no servidor rodam no fuso do container (UTC); por isso todo horário do painel é formatado com `stores.timezone`. A página de acompanhamento do cliente usa o fuso do aparelho.
+- **Dados do cliente no aparelho.** Nome, telefone e endereço podem ser lembrados no `localStorage` (caixa "Lembrar meus dados", marcada por padrão e desmarcável), e os últimos 5 links de acompanhamento também. Nada disso é buscado no servidor.
+
 ---
 
 ## 18. Roadmap por fases
@@ -509,7 +539,7 @@ Fatos verificados na implementação que influenciam as próximas fases:
 | **1. Fundação** | Estrutura, Docker, Postgres com papéis owner/app, Prisma 7 + **schema completo v1** + migration inicial com CHECKs, env validado, logger, erros padronizados, envelope HTTP, paginação, CORS/request-id/cabeçalhos, health/readiness, OpenAPI, frontend com tokens + página de status consumindo a API | `docker compose up` saudável; testes unitários e de integração (FKs compostas, CHECKs, privilégios do `food_app`) verdes; `typecheck` e `lint` limpos |
 | **2. Multi-tenant + Auth** | Seed de papéis/permissões, RLS, `TenantScope`, cadastro/login/logout/sessões/recuperação de senha, rate limit, CSRF, RBAC, CRUD de tenants/lojas/membros, auditoria | Suíte de isolamento + autorização verde |
 | **3. Catálogo** | Categorias, produtos, imagens (WebP, sem metadados), grupos de adicionais reutilizáveis, disponibilidade calculada no servidor, logo/banner, cardápio público com cache versionado e ETag, painel de cardápio e página pública da loja | CRUD + regras min/max + isolamento + autorização + cache + uploads hostis |
-| **4. Clientes e pedidos** | Guest session, clientes/endereços, carrinho, checkout idempotente, cálculo, snapshot, máquina de estados, acompanhamento por token, pagamento presencial | Cálculo, idempotência e concorrência testados |
-| **5. Operação** | Configuração da loja, horários, KDS (SSE), entregas (bairro/raio), entregadores, cupons | Fluxo completo de pedido até a entrega |
+| **4. Clientes e pedidos** | Guest session, clientes/endereços, carrinho, checkout em 4 passos idempotente, cálculo, snapshot, máquina de estados, acompanhamento e cancelamento por token, pagamento presencial, zonas de entrega e taxa, configurações de pedido, quadro de pedidos, clientes | Cálculo, idempotência e concorrência testados |
+| **5. Operação** | Tema e horários da loja, KDS (SSE), entregadores e atribuição, cupons, exportação/anonimização de clientes (LGPD) | Fluxo completo de pedido até a entrega |
 | **6. Pagamentos** | Gateways, Mercado Pago (Pix/cartão), webhooks idempotentes, reembolso | Webhooks assinados, repetidos e fora de ordem testados |
 | **7. Produção** | Hardening, Caddy, backups, observabilidade, carga, deploy em VPS | Checklist de produção |

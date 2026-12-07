@@ -1,7 +1,10 @@
 import { authRoutes } from "@/modules/auth/auth.openapi";
 import { publicCatalogRoutes } from "@/modules/catalog/catalog.openapi";
 import { categoryRoutes } from "@/modules/categories/categories.openapi";
+import { customerRoutes } from "@/modules/customers/customers.openapi";
+import { deliveryZoneRoutes } from "@/modules/delivery/delivery-zones.openapi";
 import { optionGroupRoutes } from "@/modules/option-groups/option-groups.openapi";
+import { publicOrderRoutes, staffOrderRoutes } from "@/modules/orders/orders.openapi";
 import { productRoutes } from "@/modules/products/products.openapi";
 import { sessionCookieName } from "@/modules/auth/session-cookie";
 import { healthRoutes } from "@/modules/health/health.openapi";
@@ -26,6 +29,10 @@ export const openApiRoutes: readonly RouteDoc[] = [
   ...productRoutes,
   ...optionGroupRoutes,
   ...publicCatalogRoutes,
+  ...publicOrderRoutes,
+  ...staffOrderRoutes,
+  ...customerRoutes,
+  ...deliveryZoneRoutes,
   ...platformRoutes,
 ];
 
@@ -49,6 +56,10 @@ export function getOpenApiDocument() {
         { name: "Equipe", description: "Membros e convites" },
         { name: "Catálogo", description: "Categorias, produtos, fotos e grupos de adicionais da loja" },
         { name: "Cardápio público", description: "Leitura pública do cardápio e das imagens (sem login)" },
+        { name: "Carrinho e pedido (loja virtual)", description: "Carrinho, revisão, checkout sem conta e acompanhamento por token" },
+        { name: "Pedidos", description: "Pedidos da loja e máquina de estados" },
+        { name: "Clientes", description: "Clientes que pediram na loja" },
+        { name: "Entrega", description: "Zonas de entrega e taxas" },
         { name: "Auditoria", description: "Trilha de operações relevantes" },
         { name: "Plataforma", description: "Administração SaaS (SUPER_ADMIN)" },
       ],

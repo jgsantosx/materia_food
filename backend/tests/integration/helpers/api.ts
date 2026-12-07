@@ -29,6 +29,8 @@ export interface CallResult {
   sessionCookie: string | null;
   /** A resposta mandou apagar o cookie de sessão. */
   clearedCookie: boolean;
+  /** "fc_guest=<token>" se a resposta definiu o cookie de visitante. */
+  guestCookie: string | null;
   /** Corpo bruto (respostas binárias, ex.: imagens). */
   bytes: Buffer;
 }
@@ -59,12 +61,14 @@ export async function call(handler: unknown, method: string, path: string, optio
   const text = isJson ? bytes.toString("utf8") : "";
   const setCookie = response.headers.get("set-cookie") ?? "";
   const match = /(?:^|,\s*)(fc_session=([^;]*))/.exec(setCookie);
+  const guest = /(?:^|,\s*)(fc_guest=([^;]+))/.exec(setCookie);
   return {
     status: response.status,
     body: text ? JSON.parse(text) : null,
     headers: response.headers,
     sessionCookie: match && match[2] ? match[1] ?? null : null,
     clearedCookie: Boolean(match && match[2] === "" && /Max-Age=0/.test(setCookie)),
+    guestCookie: guest?.[1] ?? null,
     bytes,
   };
 }

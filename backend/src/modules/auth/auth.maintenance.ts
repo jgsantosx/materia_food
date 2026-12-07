@@ -1,4 +1,5 @@
 import { logger } from "@/lib/logger";
+import { purgeExpiredGuestSessions } from "@/modules/guest/guest-session";
 import { getPrisma } from "@/shared/database/prisma";
 
 /**
@@ -25,8 +26,8 @@ const FIRST_RUN_DELAY_MS = 60_000;
 /** Agenda a limpeza no processo do servidor (idempotente: várias instâncias não conflitam). */
 export function scheduleAuthMaintenance(): void {
   const run = () => {
-    purgeExpiredAuthRecords()
-      .then((removed) => logger.info("auth.maintenance.purged", removed))
+    Promise.all([purgeExpiredAuthRecords(), purgeExpiredGuestSessions()])
+      .then(([removed, guestSessions]) => logger.info("auth.maintenance.purged", { ...removed, guestSessions }))
       .catch((error: unknown) => logger.warn("auth.maintenance.failed", { error }));
   };
   setTimeout(run, FIRST_RUN_DELAY_MS).unref();

@@ -64,6 +64,9 @@ export const publicMenuSchema = z
       acceptsPickup: z.boolean(),
       minimumOrderAmount: z.string(),
       defaultPreparationMinutes: z.number().int(),
+      deliveryFeeMode: z.enum(["NEIGHBORHOOD", "DISTANCE"]).meta({ description: "DISTANCE: o checkout pede a localização do cliente" }),
+      acceptedPaymentMethods: z.array(z.string()),
+      pickupInstructions: z.string().nullable(),
     }),
     categories: z.array(
       z.object({

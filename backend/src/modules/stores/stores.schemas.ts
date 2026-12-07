@@ -2,6 +2,7 @@ import {
   coordinateSchema,
   emailSchema,
   hostnameSchema,
+  moneySchema,
   optionalText,
   phoneSchema,
   postalCodeSchema,
@@ -105,3 +106,42 @@ export const storeSchema = z
     updatedAt: z.iso.datetime(),
   })
   .meta({ id: "Store" });
+
+// ----------------------------------------------------------------------------- pedidos (Fase 4)
+
+/** Formas aceitas hoje: presenciais. Pix/cartão online entram com o gateway (Fase 6). */
+const inPersonPaymentMethodSchema = z.enum(["CASH", "CARD_IN_PERSON", "PIX_IN_PERSON"]);
+
+export const updateStoreSettingsBodySchema = z
+  .object({
+    isOrderingEnabled: z.boolean(),
+    acceptsDelivery: z.boolean(),
+    acceptsPickup: z.boolean(),
+    deliveryFeeMode: z.enum(["NEIGHBORHOOD", "DISTANCE"]),
+    minimumOrderAmount: moneySchema,
+    defaultPreparationMinutes: z.number().int().min(1).max(240),
+    autoAcceptOrders: z.boolean(),
+    acceptedPaymentMethods: z
+      .array(inPersonPaymentMethodSchema)
+      .min(1, "aceite ao menos uma forma de pagamento")
+      .refine((methods) => new Set(methods).size === methods.length, "formas de pagamento repetidas"),
+    pickupInstructions: optionalText(500),
+  })
+  .partial()
+  .refine((input) => Object.keys(input).length > 0, "informe ao menos um campo para alterar");
+export type UpdateStoreSettingsInput = z.output<typeof updateStoreSettingsBodySchema>;
+
+export const storeSettingsSchema = z
+  .object({
+    isOrderingEnabled: z.boolean(),
+    acceptsDelivery: z.boolean(),
+    acceptsPickup: z.boolean(),
+    deliveryFeeMode: z.enum(["NEIGHBORHOOD", "DISTANCE"]),
+    minimumOrderAmount: z.string().meta({ example: "20.00" }),
+    defaultPreparationMinutes: z.number().int(),
+    autoAcceptOrders: z.boolean(),
+    acceptedPaymentMethods: z.array(z.string()),
+    pickupInstructions: z.string().nullable(),
+    warnings: z.array(z.string()).meta({ description: "Configurações que impedem parte dos pedidos (ex.: entrega sem zona ativa)" }),
+  })
+  .meta({ id: "StoreSettings" });

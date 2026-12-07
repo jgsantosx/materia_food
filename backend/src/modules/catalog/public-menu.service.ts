@@ -7,6 +7,8 @@ import { cacheGetJson, cacheSetJson } from "@/shared/cache/cache";
 import { NotFoundError } from "@/shared/errors";
 import { thumbnailUrl } from "@/modules/media/media.service";
 
+import { IN_PERSON_PAYMENT_METHODS } from "@/modules/orders/public-store";
+
 import { isProductOrderable } from "./availability";
 import { currentMenuCacheKey, MENU_CACHE_TTL_SECONDS, money } from "./catalog-shared";
 
@@ -95,6 +97,10 @@ export interface PublicStore {
   acceptsPickup: boolean;
   minimumOrderAmount: string;
   defaultPreparationMinutes: number;
+  deliveryFeeMode: "NEIGHBORHOOD" | "DISTANCE";
+  /** Formas aceitas no checkout (Fase 4: presenciais). */
+  acceptedPaymentMethods: string[];
+  pickupInstructions: string | null;
 }
 
 export interface PublicMenu {
@@ -293,6 +299,9 @@ export async function getPublicMenu(slug: string): Promise<PublicMenuResult> {
         acceptsPickup: true,
         minimumOrderAmount: true,
         defaultPreparationMinutes: true,
+        deliveryFeeMode: true,
+        acceptedPaymentMethods: true,
+        pickupInstructions: true,
       },
     });
     return { settings, categories: cached ?? (await buildPublicCatalog(db, store.id)) };
@@ -325,6 +334,11 @@ export async function getPublicMenu(slug: string): Promise<PublicMenuResult> {
       acceptsPickup: settings.acceptsPickup,
       minimumOrderAmount: money(settings.minimumOrderAmount),
       defaultPreparationMinutes: settings.defaultPreparationMinutes,
+      deliveryFeeMode: settings.deliveryFeeMode,
+      acceptedPaymentMethods: settings.acceptedPaymentMethods.filter((method) =>
+        (IN_PERSON_PAYMENT_METHODS as readonly string[]).includes(method),
+      ),
+      pickupInstructions: settings.pickupInstructions,
     },
     categories,
   };

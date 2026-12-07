@@ -3,14 +3,19 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { CatalogImage } from "@/components/catalog-image";
+import { Alert } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { TextAreaField } from "@/components/ui/fields";
 import { Sheet } from "@/components/ui/sheet";
 import type { PublicCategory, PublicOptionGroup, PublicProduct } from "@/lib/api/types";
-import { formatMoney } from "@/lib/format";
+import { centsToMoney, formatMoney, toCents } from "@/lib/format";
+
+import { QuantityStepper, useCart } from "./storefront-cart";
 
 /**
  * Navegação do cardápio: categorias em faixa horizontal fixa (destaca a seção
- * visível), cards de produto e detalhes em painel inferior. Somente leitura —
- * o carrinho e o checkout chegam na Fase 4.
+ * visível), cards de produto e detalhes em painel inferior com a escolha de
+ * adicionais. O preço exibido é uma prévia; o valor vale o que o servidor calcular.
  */
 export function MenuView({ categories }: { categories: PublicCategory[] }) {
   const [activeId, setActiveId] = useState(categories[0]?.id ?? "");
@@ -69,7 +74,7 @@ export function MenuView({ categories }: { categories: PublicCategory[] }) {
         </ul>
       </nav>
 
-      <main className="mx-auto flex max-w-3xl flex-col gap-8 px-4 pt-5">
+      <main className="mx-auto flex max-w-3xl flex-col gap-8 px-4 pb-24 pt-5">
         {featured.length > 0 ? (
           <section aria-labelledby="destaques">
             <h2 id="destaques" className="text-lg font-bold tracking-tight">
@@ -129,9 +134,7 @@ export function MenuView({ categories }: { categories: PublicCategory[] }) {
         ))}
       </main>
 
-      <Sheet open={selected !== null} onClose={() => setSelected(null)} title={selected?.name ?? "Produto"}>
-        {selected ? <ProductDetails product={selected} /> : null}
-      </Sheet>
+      {selected ? <ProductSheet key={selected.id} product={selected} onClose={() => setSelected(null)} /> : null}
     </>
   );
 }
@@ -185,56 +188,154 @@ function selectionRule(group: PublicOptionGroup): string {
   return `Obrigatório · de ${group.minSelections} a ${group.maxSelections}`;
 }
 
-function ProductDetails({ product }: { product: PublicProduct }) {
+type Selection = Record<string, number>;
+
+function groupTotal(group: PublicOptionGroup, selection: Selection): number {
+  return group.options.reduce((total, option) => total + (selection[option.id] ?? 0), 0);
+}
+
+function ProductSheet({ product, onClose }: { product: PublicProduct; onClose: () => void }) {
+  const { addItem, busy, store } = useCart();
+  const [selection, setSelection] = useState<Selection>({});
+  const [quantity, setQuantity] = useState(1);
+  const [notes, setNotes] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [touched, setTouched] = useState(false);
+
+  const missing = product.optionGroups.filter((group) => groupTotal(group, selection) < group.minSelections);
+  const unitCents =
+    toCents(product.promotionalPrice ?? product.price) +
+    product.optionGroups.flatMap((group) => group.options).reduce((total, option) => total + toCents(option.additionalPrice) * (selection[option.id] ?? 0), 0);
+
+  function setOption(group: PublicOptionGroup, optionId: string, value: number) {
+    setSelection((current) => {
+      const next = { ...current };
+      if (group.maxSelections === 1 && value > 0) for (const option of group.options) delete next[option.id]; // escolha única: troca
+      if (value > 0) next[optionId] = value;
+      else delete next[optionId];
+      return next;
+    });
+  }
+
+  async function submit() {
+    setTouched(true);
+    if (missing.length > 0) return;
+    const result = await addItem({
+      productId: product.id,
+      quantity,
+      options: Object.entries(selection).map(([optionId, value]) => ({ optionId, quantity: value })),
+      ...(notes.trim() ? { notes: notes.trim() } : {}),
+    });
+    if (result.ok) onClose();
+    else setError(result.error.message);
+  }
+
+  const footer = product.isAvailable ? (
+    <div className="flex items-center gap-3">
+      <QuantityStepper value={quantity} min={1} max={99} label={product.name} onChange={setQuantity} />
+      <Button className="flex-1 justify-between whitespace-nowrap px-4 text-[15px]" loading={busy} onClick={submit}>
+        <span>Adicionar</span>
+        <span>{formatMoney(centsToMoney(unitCents * quantity))}</span>
+      </Button>
+    </div>
+  ) : undefined;
+
   return (
-    <div className="flex flex-col gap-5">
-      {product.images.length > 0 ? (
-        <ul className="-mx-5 flex snap-x snap-mandatory overflow-x-auto [scrollbar-width:none]" aria-label="Fotos">
-          {product.images.map((image, index) => (
-            <li key={image.url} className="aspect-[4/3] w-full shrink-0 snap-center bg-surface-muted">
-              <CatalogImage url={image.url} thumbnailUrl={image.thumbnailUrl} alt={image.altText ?? product.name} sizes="(min-width: 640px) 576px, 100vw" priority={index === 0} className="size-full" />
-            </li>
-          ))}
-        </ul>
-      ) : null}
-
-      <div>
-        {!product.isAvailable ? <p className="mb-2 rounded-xl bg-surface-muted px-3 py-2 text-sm font-semibold">Indisponível no momento</p> : null}
-        {product.description ? <p className="text-muted-foreground">{product.description}</p> : null}
-        <div className="mt-2 flex items-center justify-between gap-3">
-          <Price product={product} />
-          {product.preparationTimeMinutes ? <span className="text-sm text-muted-foreground">Preparo ~{product.preparationTimeMinutes} min</span> : null}
-        </div>
-      </div>
-
-      {product.optionGroups.map((group) => (
-        <section key={group.id} aria-labelledby={`grupo-${group.id}`} className="rounded-xl border border-border">
-          <header className="flex items-center justify-between gap-3 rounded-t-xl bg-surface-muted px-4 py-3">
-            <div>
-              <h3 id={`grupo-${group.id}`} className="font-semibold">
-                {group.name}
-              </h3>
-              {group.description ? <p className="text-xs text-muted-foreground">{group.description}</p> : null}
-            </div>
-            <span className={`shrink-0 rounded-control px-2.5 py-1 text-xs font-semibold ${group.isRequired ? "bg-inverse text-inverse-foreground" : "bg-surface"}`}>
-              {selectionRule(group)}
-            </span>
-          </header>
-          <ul className="divide-y divide-border">
-            {group.options.map((option) => (
-              <li key={option.id} className={`flex items-center justify-between gap-3 px-4 py-3 ${option.isAvailable ? "" : "opacity-60"}`}>
-                <div>
-                  <p className="text-sm font-medium">{option.name}</p>
-                  {option.description ? <p className="text-xs text-muted-foreground">{option.description}</p> : null}
-                </div>
-                <span className="shrink-0 text-sm">
-                  {!option.isAvailable ? "Esgotado" : option.additionalPrice === "0.00" ? "Sem custo" : `+ ${formatMoney(option.additionalPrice)}`}
-                </span>
+    <Sheet open onClose={onClose} title={product.name} footer={footer}>
+      <div className="flex flex-col gap-5">
+        {product.images.length > 0 ? (
+          <ul className="-mx-5 -mt-5 flex snap-x snap-mandatory overflow-x-auto [scrollbar-width:none]" aria-label="Fotos">
+            {product.images.map((image, index) => (
+              <li key={image.url} className="aspect-[4/3] w-full shrink-0 snap-center bg-surface-muted">
+                <CatalogImage url={image.url} thumbnailUrl={image.thumbnailUrl} alt={image.altText ?? product.name} sizes="(min-width: 640px) 576px, 100vw" priority={index === 0} className="size-full" />
               </li>
             ))}
           </ul>
-        </section>
-      ))}
-    </div>
+        ) : null}
+
+        <div>
+          {!product.isAvailable ? <p className="mb-2 rounded-xl bg-surface-muted px-3 py-2 text-sm font-semibold">Indisponível no momento</p> : null}
+          {product.isAvailable && !store.isAcceptingOrders ? (
+            <p className="mb-2 rounded-xl bg-warning-soft px-3 py-2 text-sm font-semibold text-warning-text">A loja está pausada: você pode montar o pedido, mas só poderá fechá-lo quando ela reabrir.</p>
+          ) : null}
+          {product.description ? <p className="text-muted-foreground">{product.description}</p> : null}
+          <div className="mt-2 flex items-center justify-between gap-3">
+            <Price product={product} />
+            {product.preparationTimeMinutes ? <span className="text-sm text-muted-foreground">Preparo ~{product.preparationTimeMinutes} min</span> : null}
+          </div>
+        </div>
+
+        {product.optionGroups.map((group) => {
+          const total = groupTotal(group, selection);
+          const showMissing = touched && total < group.minSelections;
+          return (
+            <fieldset key={group.id} className={`rounded-xl border ${showMissing ? "border-danger" : "border-border"}`}>
+              <legend className="sr-only">{group.name}</legend>
+              <div className="flex items-center justify-between gap-3 rounded-t-xl bg-surface-muted px-4 py-3">
+                <div>
+                  <p className="font-semibold">{group.name}</p>
+                  {group.description ? <p className="text-xs text-muted-foreground">{group.description}</p> : null}
+                </div>
+                <span className={`shrink-0 rounded-control px-2.5 py-1 text-xs font-semibold ${group.isRequired ? "bg-inverse text-inverse-foreground" : "bg-surface"}`}>
+                  {selectionRule(group)}
+                </span>
+              </div>
+              {showMissing ? <p className="px-4 pt-2 text-sm font-semibold text-danger-text">Escolha {group.minSelections === 1 ? "uma opção" : `${group.minSelections} opções`}.</p> : null}
+              <ul className="divide-y divide-border">
+                {group.options.map((option) => {
+                  const value = selection[option.id] ?? 0;
+                  const roomLeft = group.maxSelections - total + value;
+                  const price = option.additionalPrice === "0.00" ? "" : `+ ${formatMoney(option.additionalPrice)}`;
+                  const disabled = !option.isAvailable || !product.isAvailable;
+                  return (
+                    <li key={option.id} className={`flex min-h-14 items-center justify-between gap-3 px-4 py-2 ${disabled ? "opacity-60" : ""}`}>
+                      {option.maxQuantity > 1 && group.maxSelections > 1 ? (
+                        <>
+                          <div>
+                            <p className="text-sm font-medium">{option.name}</p>
+                            <p className="text-xs text-muted-foreground">{disabled ? "Esgotado" : price || "Sem custo"}</p>
+                          </div>
+                          <QuantityStepper
+                            value={value}
+                            min={0}
+                            max={Math.min(option.maxQuantity, roomLeft)}
+                            disabled={disabled}
+                            label={option.name}
+                            onChange={(next) => setOption(group, option.id, next)}
+                          />
+                        </>
+                      ) : (
+                        <label className="flex flex-1 cursor-pointer items-center justify-between gap-3">
+                          <span>
+                            <span className="block text-sm font-medium">{option.name}</span>
+                            {option.description ? <span className="block text-xs text-muted-foreground">{option.description}</span> : null}
+                          </span>
+                          <span className="flex items-center gap-3">
+                            <span className="text-sm">{disabled ? "Esgotado" : price}</span>
+                            <input
+                              type={group.maxSelections === 1 ? "radio" : "checkbox"}
+                              name={`grupo-${group.id}`}
+                              className="size-5 accent-foreground"
+                              checked={value > 0}
+                              disabled={disabled || (value === 0 && group.maxSelections > 1 && roomLeft <= 0)}
+                              onChange={(event) => setOption(group, option.id, event.target.checked ? 1 : 0)}
+                            />
+                          </span>
+                        </label>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </fieldset>
+          );
+        })}
+
+        {product.isAvailable ? (
+          <TextAreaField label="Observação (opcional)" maxLength={280} rows={2} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Ex.: sem cebola" />
+        ) : null}
+        {error ? <Alert tone="danger">{error}</Alert> : null}
+      </div>
+    </Sheet>
   );
 }

@@ -6,9 +6,10 @@ import { CatalogImage } from "@/components/catalog-image";
 import { Alert } from "@/components/ui/alert";
 import { apiRequest } from "@/lib/api/client";
 import type { PublicMenu } from "@/lib/api/types";
-import { formatMoney } from "@/lib/format";
+import { formatMoney, whatsappLink } from "@/lib/format";
 
 import { MenuView } from "./menu-view";
+import { CartProvider, RecentOrderBanner } from "./storefront-cart";
 
 export const dynamic = "force-dynamic";
 
@@ -82,6 +83,17 @@ export default async function StorePage({ params }: Props) {
             {hasMinimum ? <li className="rounded-control bg-surface px-3 py-1">Pedido mínimo {formatMoney(store.minimumOrderAmount)}</li> : null}
           </ul>
           {place ? <p className="mt-2 text-xs text-muted-foreground">{place}</p> : null}
+          {store.whatsappNumber ? (
+            <a
+              href={whatsappLink(store.whatsappNumber, `Olá, ${store.name}!`)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mt-3 inline-flex min-h-11 items-center rounded-control border border-border bg-surface px-4 text-sm font-semibold"
+            >
+              Falar com a loja no WhatsApp
+            </a>
+          ) : null}
+          <RecentOrderBanner slug={store.slug} />
         </div>
       </header>
 
@@ -90,7 +102,9 @@ export default async function StorePage({ params }: Props) {
           <Alert tone="info">O cardápio desta loja ainda está sendo preparado.</Alert>
         </div>
       ) : (
-        <MenuView categories={categories} />
+        <CartProvider slug={store.slug} store={store}>
+          <MenuView categories={categories} />
+        </CartProvider>
       )}
     </div>
   );

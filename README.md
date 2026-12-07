@@ -15,9 +15,9 @@ configurações próprios, **isolados** dos demais.
 |---|---|---|
 | 1. Fundação | Estrutura, Docker, Postgres (papéis owner/app), Prisma + schema completo v1, env validado, erros/respostas padronizados, health, OpenAPI, frontend com design tokens | ✅ validada |
 | 2. Multi-tenant + Auth | RLS, contexto de tenant, cadastro/login/sessões/senha, RBAC, CSRF, rate limit, empresas/lojas/equipe, auditoria, painel SaaS via API, telas de conta | ✅ validada |
-| 3. Catálogo | Categorias, produtos, fotos, adicionais reutilizáveis, disponibilidade, logo/banner, cardápio público com cache, painel de cardápio e página da loja | ✅ concluída, aguardando validação |
-| 4. Clientes e pedidos | Guest checkout, carrinho, pedidos, máquina de estados | ⏳ |
-| 5. Operação | Loja, KDS, entregas, cupons | ⏳ |
+| 3. Catálogo | Categorias, produtos, fotos, adicionais reutilizáveis, disponibilidade, logo/banner, cardápio público com cache, painel de cardápio e página da loja | ✅ validada |
+| 4. Clientes e pedidos | Compra sem cadastro (sessão de visitante), carrinho, checkout em 4 passos idempotente, cálculo no servidor, máquina de estados, acompanhamento por link, pagamento presencial, zonas de entrega, quadro de pedidos, clientes | ✅ concluída, aguardando validação |
+| 5. Operação | Tema e horários, KDS em tempo real, entregadores, cupons, LGPD (exportar/anonimizar) | ⏳ |
 | 6. Pagamentos | Gateways, Mercado Pago, webhooks | ⏳ |
 | 7. Produção | Hardening, Caddy, backups, deploy em VPS | ⏳ |
 
@@ -30,7 +30,8 @@ configurações próprios, **isolados** dos demais.
 │   ├── src/modules/         domínios de negócio
 │   ├── src/shared/          erros, http, database, security, validators
 │   └── tests/{unit,integration}/
-├── frontend/                Next.js (cardápio público em /loja/{slug}, painel, telas de conta)
+├── frontend/                Next.js (loja em /loja/{slug}: cardápio, carrinho, checkout, acompanhamento;
+│                            painel: pedidos, cardápio, entrega, clientes; telas de conta)
 ├── docker/postgres/init/    bootstrap dos papéis e bancos do PostgreSQL
 ├── scripts/setup-dev-env.sh gera os arquivos .env de desenvolvimento
 ├── docker-compose.yml       stack completa (imagens de produção)
@@ -208,6 +209,26 @@ npm test
   (orientação EXIF, redimensionamento), chaves de mídia, cache em memória e versão, armazenamento
   local (recusa caminhos fora da raiz) e **cobertura do OpenAPI** (toda rota implementada está
   documentada).
+- **Pedidos — Fase 4** (`api/cart.test.ts`, `api/checkout.test.ts`, `api/orders.test.ts`):
+  - **carrinho:** ler não cria sessão; o 1º item cria o cookie HttpOnly; grupo obrigatório, máximo
+    do grupo/opção, adicional de outro produto e produto de outra loja recusados; estoque somando
+    linhas; preço alterado e produto esgotado apontados por item; um carrinho por loja; cookie
+    forjado ignorado;
+  - **checkout:** revisão com taxa por bairro (sem acento/caixa), frete grátis e impedimentos; pedido
+    com snapshot, cliente pelo telefone, endereço, pagamento presencial e histórico; **total
+    divergente → 409 `TOTAL_CHANGED`**; **idempotência** (mesma chave = mesmo pedido e mesmo token;
+    chave com outro corpo → 409; sem chave → 400); **envios simultâneos do mesmo carrinho geram um
+    pedido**; **dois visitantes disputando a última unidade → um pedido**; taxa por distância e
+    aceite automático; token de outra loja → 404; cancelamento pelo cliente devolve o estoque;
+    sessão expirada; produto esgotado entre a revisão e o envio → 422 com o carrinho atualizado;
+  - **operação:** entrega do início ao fim com cada etapa pela função certa e o pagamento recebido
+    na conclusão; retirada; recusa/cancelamento exigem motivo e devolvem o estoque; cozinha não vê
+    telefone/endereço; entregador só vê pedidos atribuídos; outra empresa → 404; filtros e paginação;
+    clientes (só quem pediu na loja, busca, detalhe); configurações e zonas (bairro repetido → 409).
+- **Unitários da Fase 4:** cálculo do item (promoção, adicionais, todos os problemas de uma vez,
+  Decimal exato), máquina de estados (caminhos, modalidade, terminais, botões por papel), taxa de
+  entrega (bairro/cidade, menor raio, localização exigida, frete grátis, haversine), UUID v7
+  monotônico e telefone do checkout normalizado para E.164.
 
 Os e-mails nos testes vão para uma caixa em memória (`TestMailbox`); os testes extraem o link
 do e-mail como uma pessoa faria.
@@ -306,7 +327,7 @@ Todas as rotas, com exemplos e códigos de erro: http://localhost:4000/api/v1/do
    Esgote todas as opções do grupo obrigatório: o aviso amarelo explica que o produto ficará esgotado.
 4. **Loja:** envie logo e banner e marque **Aberta** → abra o link `/loja/{slug}` no celular
    (ou no modo responsivo do navegador): banner, categorias em faixa horizontal, destaques, cards,
-   detalhes do produto com os adicionais. O cardápio não tem carrinho: ele chega na Fase 4.
+   detalhes do produto com os adicionais (o carrinho chegou na Fase 4).
 5. Volte para **Em configuração**: a página da loja passa a responder 404.
 
 **Pela API** (continua do roteiro da Fase 2, com o cookie em `/tmp/fc.cookies`):
@@ -338,6 +359,75 @@ disponivel   # [True] (cache invalidado na hora)
 # 4. Arquivo que não é imagem → 422 INVALID_IMAGE
 echo '<script>alert(1)</script>' > /tmp/falsa.jpg
 curl -s -w "\n" -b /tmp/fc.cookies -H "Origin: http://localhost:3000" -F "file=@/tmp/falsa.jpg;type=image/jpeg" $B/products/$PROD/images
+```
+
+## Como validar a Fase 4 manualmente
+
+**No navegador** (stack no ar, logado como proprietário de uma loja **Aberta** com produtos):
+
+1. `/painel` → **Entrega** na loja: ligue *Receber pedidos*, *Entrega* e *Retirada*, escolha as formas
+   de pagamento e um pedido mínimo, e **Salve**. Crie uma zona por bairro (ex.: "Zona Sul": Laranjeiras,
+   Flamengo; taxa 7,00; grátis a partir de 150,00). O aviso vermelho some quando há zona ativa.
+2. Abra `/loja/{slug}` numa **janela anônima** (é o cliente, sem conta), de preferência no modo
+   responsivo do celular. Toque num produto: escolha os adicionais (o obrigatório fica vermelho se
+   faltar), quantidade e observação → **Adicionar**. A barra fixa "Ver carrinho" aparece com o total.
+3. **Ver carrinho** → mude quantidades, remova → **Fechar pedido**. Siga os 4 passos: dados (nome e
+   telefone), entrega (tente um bairro fora da zona: "A loja não entrega neste endereço"), pagamento
+   (dinheiro com troco) e revisão (valores calculados pelo servidor) → **Confirmar pedido**.
+4. Você cai na página **Acompanhar pedido** (`/loja/{slug}/pedido#token=…`): situação, itens, total e
+   botão de WhatsApp da loja. Ela se atualiza sozinha a cada 15 s.
+5. Na janela do painel, abra **Pedidos**: o pedido aparece em **Novos** (destacado, com o número no
+   título da aba). Use os botões **Aceitar → Iniciar preparo → Pronto → Saiu para entrega → Entregue**
+   (ou abra o pedido para ver telefone, endereço e histórico) e acompanhe a mudança na janela do cliente.
+6. Faça outro pedido e **cancele pelo cliente** antes de aceitar (botão na página do pedido); faça mais um
+   e **recuse pelo painel** (o motivo aparece para o cliente).
+7. Em **Clientes**: o cliente aparece uma vez (mesmo telefone digitado de formas diferentes), com
+   endereços usados e últimos pedidos.
+8. Altere o preço de um produto com um item dele no carrinho: o carrinho avisa "Preço atualizado".
+   Esgote o produto: o item fica vermelho e o pedido não fecha até você removê-lo.
+
+**Pela API** (continua do roteiro da Fase 3: cookie em `/tmp/fc.cookies`, variáveis `H`, `B`, `SLUG`,
+`CAT` e a função `id`, loja **Aberta**):
+
+```bash
+P=http://localhost:3000/api/v1/public/stores/$SLUG
+G=(-b /tmp/fc.guest -c /tmp/fc.guest)   # cookie do VISITANTE (outro arquivo)
+j() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
+
+# 1. Configuração: entrega + retirada, pagamento presencial e uma zona por bairro
+curl -s -b /tmp/fc.cookies "${H[@]}" -X PATCH -d '{"isOrderingEnabled":true,"acceptsDelivery":true,"acceptsPickup":true,"deliveryFeeMode":"NEIGHBORHOOD","acceptedPaymentMethods":["CASH","PIX_IN_PERSON"]}' $B/settings | j 'd["data"]["warnings"]'
+curl -s -o /dev/null -w "zona %{http_code}\n" -b /tmp/fc.cookies "${H[@]}" -d '{"type":"NEIGHBORHOOD","name":"Zona Sul","neighborhoods":["Laranjeiras"],"city":"Rio de Janeiro","fee":"7.00","estimatedMinMinutes":30,"estimatedMaxMinutes":45}' $B/delivery-zones
+
+# 2. Visitante: o 1º item cria a sessão (Set-Cookie fc_guest HttpOnly); o preço vem do servidor
+COMBO=$(curl -s -b /tmp/fc.cookies "${H[@]}" -d "{\"categoryId\":\"$CAT\",\"name\":\"Combo\",\"price\":\"25.00\"}" $B/products | id)
+curl -s "${G[@]}" "${H[@]}" -d "{\"productId\":\"$COMBO\",\"quantity\":2}" $P/cart/items | j 'd["data"]["subtotal"]'
+
+# 3. Revisão → total calculado no servidor (bairro sem acento/caixa casa com a zona)
+ADDR='{"street":"Rua das Laranjeiras","number":"120","district":"laranjeiras","city":"Rio de Janeiro","state":"RJ"}'
+TOTAL=$(curl -s "${G[@]}" "${H[@]}" -d "{\"fulfillmentType\":\"DELIVERY\",\"address\":$ADDR,\"paymentMethod\":\"CASH\"}" $P/checkout/preview | j 'd["data"]["total"]'); echo $TOTAL
+
+# 4. Pedido com total adulterado → 409 TOTAL_CHANGED (nada é criado)
+BODY="{\"customer\":{\"name\":\"Maria Souza\",\"phone\":\"(21) 99999-8888\"},\"fulfillmentType\":\"DELIVERY\",\"address\":$ADDR,\"paymentMethod\":\"CASH\",\"expectedTotal\":\"0.01\"}"
+curl -s "${G[@]}" "${H[@]}" -H "Idempotency-Key: teste-adulterado-$RANDOM$RANDOM" -d "$BODY" $P/orders | j 'd["error"]["code"]'
+
+# 5. Pedido de verdade enviado DUAS vezes com a mesma chave → 201 e depois 200 + Idempotent-Replayed, um pedido só
+BODY=${BODY/0.01/$TOTAL}; KEY="pedido-$(date +%s)-$RANDOM"
+curl -s -o /tmp/fc.order.json -w "%{http_code}\n" "${G[@]}" "${H[@]}" -H "Idempotency-Key: $KEY" -d "$BODY" $P/orders
+curl -s -D - -o /dev/null "${G[@]}" "${H[@]}" -H "Idempotency-Key: $KEY" -d "$BODY" $P/orders | grep -iE "^HTTP|idempotent"
+TOKEN=$(j 'd["data"]["trackingToken"]' < /tmp/fc.order.json)
+
+# 6. Acompanhamento público: primeiro nome e bairro, sem telefone nem endereço
+curl -s "${H[@]}" -d "{\"token\":\"$TOKEN\"}" $P/orders/track | j 'd["data"]["status"], d["data"]["customerFirstName"], d["data"]["deliveryArea"]'
+
+# 7. Equipe: pular etapa → 409; caminho completo com a versão exibida; pagamento recebido na conclusão
+ORDER=$(curl -s -b /tmp/fc.cookies "$B/orders?status=active" | j 'd["data"][0]["id"]')
+curl -s -b /tmp/fc.cookies "${H[@]}" -d '{"status":"DELIVERED"}' $B/orders/$ORDER/status | j 'd["error"]["code"]'
+V=0; for S in CONFIRMED PREPARING READY OUT_FOR_DELIVERY DELIVERED; do
+  V=$(curl -s -b /tmp/fc.cookies "${H[@]}" -d "{\"status\":\"$S\",\"expectedVersion\":$V}" $B/orders/$ORDER/status | j 'd["data"]["version"]'); echo "$S v$V"; done
+curl -s -b /tmp/fc.cookies $B/orders/$ORDER | j 'd["data"]["paymentStatus"], [h["toStatus"]+" por "+h["actorName"] for h in d["data"]["history"]]'
+
+# 8. Clientes da loja
+curl -s -b /tmp/fc.cookies $B/customers | j '[(c["name"], c["phone"], c["ordersCount"]) for c in d["data"]]'
 ```
 
 ---
@@ -387,6 +477,10 @@ Fase 3:
 |---|---|---|
 | `STORAGE_DIR` | `./storage` (no Docker: `/app/storage`, volume `media_data`) | Onde ficam as imagens enviadas (fotos, logo, banner). Fora do git; **inclua no backup** junto com o banco |
 
+Fase 4: nenhuma variável nova. O `AUTH_SECRET` passa a assinar também a sessão do visitante
+(carrinho) e os links de acompanhamento de pedido: trocá-lo esvazia os carrinhos abertos e
+invalida os links de acompanhamento já enviados (os pedidos continuam no painel).
+
 O backend valida tudo no boot (`src/config/env.ts`). Use senhas hexadecimais
 (`openssl rand -hex 32`): elas entram em URLs de conexão sem precisar de escape.
 
@@ -403,5 +497,11 @@ O backend valida tudo no boot (`src/config/env.ts`). Use senhas hexadecimais
 | Envio de foto responde `422 INVALID_IMAGE` | O arquivo não é JPEG, PNG ou WebP de verdade (o nome/extensão não importam), está corrompido ou tem menos de 200×200 px. HEIC do iPhone: exporte como JPEG. |
 | Envio de foto responde 500 e o log mostra `EACCES` | O diretório de `STORAGE_DIR` não é gravável pelo usuário do processo. No Docker o volume `media_data` herda o dono `node` da imagem; se ele foi criado antes por outra imagem, ajuste com `docker compose run --rm --user root --entrypoint chown backend -R node:node /app/storage`. |
 | A loja em `/loja/{slug}` responde "não encontrada" | Só lojas **Abertas** ou **Pausadas** de empresas ativas aparecem. Mude a situação na aba **Loja** do painel de cardápio. |
+| "Fechar pedido" fica cinza / revisão diz "A loja não está aceitando pedidos agora" | A loja precisa estar **Aberta** (aba Loja do cardápio) **e** com *Receber pedidos* ligado em **Entrega**. |
+| Revisão diz "A loja não entrega neste endereço" | O bairro digitado não está em nenhuma zona **ativa** do modo de cobrança atual (por bairro × por raio), ou a cidade da zona é outra. Confira os avisos no topo da página **Entrega**. |
+| No celular pelo IP da rede (`http://192.168…:3000`), "Usar minha localização" falha | Navegadores só liberam a localização em HTTPS ou `localhost`. Teste a taxa por raio no computador (`localhost`) ou atrás de HTTPS (Fase 7). O resto do checkout funciona pelo IP. |
+| `409 TOTAL_CHANGED` ao confirmar | Preço, taxa ou disponibilidade mudou entre a revisão e o envio. A tela recalcula sozinha; pela API, chame `checkout/preview` de novo e envie o novo `expectedTotal`. |
+| `409 IDEMPOTENCY_KEY_REUSED` | A mesma `Idempotency-Key` foi usada com outro corpo (ou por outro visitante). Gere uma chave nova para cada pedido diferente. |
+| `409 ORDER_VERSION_CONFLICT` no painel | Outra pessoa mudou o pedido antes. O quadro recarrega; repita a ação se ainda fizer sentido. |
 | Porta 5432/3000/4000 ocupada | Ajuste `POSTGRES_HOST_PORT`, `FRONTEND_HOST_PORT`, `BACKEND_HOST_PORT` no `.env`. |
 | `AGENTS.md` aparece em `backend/`/`frontend/` | Gerado automaticamente pelo `next dev` 16.5 (orientação para agentes de IA). Pode ser versionado ou desativado com `agentRules: false` no `next.config.ts`. |

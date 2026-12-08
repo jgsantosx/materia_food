@@ -6,10 +6,15 @@ Cada estabelecimento tem loja virtual, cardápio, clientes, pedidos, entregas e
 configurações próprios, **isolados** dos demais.
 
 - **Arquitetura, decisões e modelo de dados:** [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
+- **O que falta (fases 6 e 7 e pendências):** [`docs/PENDENCIAS.md`](docs/PENDENCIAS.md)
 - **Backend:** API REST em Next.js (Route Handlers) + Prisma 7 + PostgreSQL 17 + Redis 8 (opcional)
 - **Frontend:** Next.js 16 + Tailwind CSS 4, consome exclusivamente a API
 
 ## Status das fases
+
+> **Projeto encerrado em 08/12/2026, depois da Fase 5.** As fases 6 e 7 não foram feitas e o sistema
+> **não está pronto para produção** (sem HTTPS, proxy de borda, backup nem firewall). O que falta
+> está em [`docs/PENDENCIAS.md`](docs/PENDENCIAS.md).
 
 | Fase | Escopo | Status |
 |---|---|---|
@@ -17,9 +22,9 @@ configurações próprios, **isolados** dos demais.
 | 2. Multi-tenant + Auth | RLS, contexto de tenant, cadastro/login/sessões/senha, RBAC, CSRF, rate limit, empresas/lojas/equipe, auditoria, painel SaaS via API, telas de conta | ✅ validada |
 | 3. Catálogo | Categorias, produtos, fotos, adicionais reutilizáveis, disponibilidade, logo/banner, cardápio público com cache, painel de cardápio e página da loja | ✅ validada |
 | 4. Clientes e pedidos | Compra sem cadastro (sessão de visitante), carrinho, checkout em 4 passos idempotente, cálculo no servidor, máquina de estados, acompanhamento por link, pagamento presencial, zonas de entrega, quadro de pedidos, clientes | ✅ validada |
-| 5. Operação | Tema e horários da loja, KDS e quadro em tempo real (SSE), entregadores e despacho, cupons, LGPD (exportar/anonimizar) | ✅ concluída, aguardando validação |
-| 6. Pagamentos | Gateways, Mercado Pago, webhooks | ⏳ |
-| 7. Produção | Hardening, Caddy, backups, deploy em VPS | ⏳ |
+| 5. Operação | Tema e horários da loja, KDS e quadro em tempo real (SSE), entregadores e despacho, cupons, LGPD (exportar/anonimizar) | ✅ validada |
+| 6. Pagamentos | Gateways, Mercado Pago, webhooks | ⛔ não iniciada |
+| 7. Produção | Hardening, Caddy, backups, deploy em VPS | ⛔ não iniciada |
 
 ## Estrutura
 
@@ -36,7 +41,8 @@ configurações próprios, **isolados** dos demais.
 ├── scripts/setup-dev-env.sh gera os arquivos .env de desenvolvimento
 ├── docker-compose.yml       stack completa (imagens de produção)
 ├── docker-compose.dev.yml   override de desenvolvimento
-└── docs/ARCHITECTURE.md
+├── docs/ARCHITECTURE.md
+└── docs/PENDENCIAS.md      o que falta (fases 6 e 7)
 ```
 
 ## Pré-requisitos

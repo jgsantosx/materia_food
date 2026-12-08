@@ -566,3 +566,5 @@ Fatos verificados na implementação que influenciam as próximas fases:
 | **5. Operação** | Tema e horários da loja, KDS (SSE), entregadores e atribuição, cupons, exportação/anonimização de clientes (LGPD) | Fluxo completo de pedido até a entrega |
 | **6. Pagamentos** | Gateways, Mercado Pago (Pix/cartão), webhooks idempotentes, reembolso | Webhooks assinados, repetidos e fora de ordem testados |
 | **7. Produção** | Hardening, Caddy, backups, observabilidade, carga, deploy em VPS | Checklist de produção |
+
+O projeto foi encerrado em 08/12/2026 com as fases 1 a 5 validadas. As fases 6 e 7 não foram iniciadas; o que falta está em [`PENDENCIAS.md`](PENDENCIAS.md).
